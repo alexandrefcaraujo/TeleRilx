@@ -1,0 +1,59 @@
+# TeleRilx
+
+App web local que se conecta à **sua própria conta do Telegram** e baixa os vídeos dos seus
+grupos e canais **com nomes limpos e em ordem**.
+
+[English version](README.md)
+
+## Por quê
+
+Canais de curso costumam postar dezenas de vídeos com nomes como `10.mp4`, com o caminho do PC
+de quem enviou ou cheios de emojis e créditos "By @canal". Baixando na mão, você perde a ordem e
+os nomes. O TeleRilx lê a legenda e os dados de cada vídeo, monta um nome previsível como
+`004 - 05 - Grammar Hacks (Part I) - 1.mp4` e baixa tudo em segundo plano.
+
+## Funcionalidades
+
+- **Login com a sua conta** (telefone → código → 2FA) pela API oficial MTProto ([Telethon](https://github.com/LonamiWebs/Telethon)). A sessão fica só no seu computador.
+- **Lista de grupos e canais**, com busca e filtro pelas suas pastas do Telegram.
+- **Vídeos de cada chat**: nome original, legenda, duração, tamanho e data, paginados, do mais antigo para o mais novo.
+- **Regra de nomes** com prévia: legenda → nome original → `video_<id>`, prefixo `001 -` e tratamento de nomes repetidos.
+- **Limpeza de nomes**: remove emojis (inclusive compostos, bandeiras e 1️⃣), símbolos e créditos, converte letras estilizadas (𝐀𝐮𝐥𝐚) e garante nomes válidos no Windows. Mantém acentos.
+- **Fila de downloads em segundo plano**: downloads paralelos, progresso ao vivo (SSE), novas tentativas com espera crescente e respeito ao `FLOOD_WAIT` do Telegram.
+- **Retomada**: grava como `.part` e só renomeia quando termina; downloads interrompidos continuam do último bloco e arquivos prontos são pulados.
+- **Fila persistente**: os pendentes sobrevivem a um reinício do servidor (`data/queue.json`).
+- **Testado**: 34 testes com pytest, rodando no GitHub Actions a cada push.
+
+## Como rodar
+
+1. Crie um app em <https://my.telegram.org> → *API development tools* (qualquer nome, plataforma "Desktop") e copie o `API_ID` e o `API_HASH`.
+2. Na raiz do projeto (Windows/PowerShell):
+   ```powershell
+   python -m venv .venv
+   .venv\Scripts\Activate.ps1
+   pip install -r requirements.txt
+   copy .env.example .env   # depois edite o .env
+   cd backend
+   uvicorn app.main:app --host 127.0.0.1 --port 8000
+   ```
+3. Abra <http://127.0.0.1:8000> e faça login. O código chega no seu app do Telegram.
+
+Configuração, testes e o script de renomear estão no [README em inglês](README.md#configuration-env).
+
+## Segurança
+
+- O servidor escuta só em `127.0.0.1`. Não exponha na rede.
+- `data/*.session` dá **acesso total à sua conta do Telegram**. Está no `.gitignore`; nunca compartilhe.
+- Nunca passe o código de login para ninguém.
+
+## Aviso
+
+O TeleRilx é uma ferramenta pessoal para baixar mídia **a que você já tem acesso** na sua conta
+do Telegram. Você é o único responsável pelo uso: respeite os
+[Termos de Serviço do Telegram](https://telegram.org/tos), os direitos autorais e os direitos dos
+donos do conteúdo. Baixar ou redistribuir material protegido sem autorização pode ser ilegal. Este
+projeto não tem relação com o Telegram nem é endossado por ele.
+
+## Licença
+
+[MIT](LICENSE)

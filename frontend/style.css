@@ -1,0 +1,64 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1f2328; }
+header { display: flex; align-items: center; gap: 12px; padding: 16px 24px; background: #fff; border-bottom: 1px solid #e3e5e8; }
+h1 { font-size: 18px; margin: 0; }
+main { max-width: 900px; margin: 24px auto; padding: 0 16px; }
+.card { background: #fff; border: 1px solid #e3e5e8; border-radius: 8px; padding: 16px 20px; }
+.card h2 { margin-top: 0; font-size: 16px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
+dt { color: #656d76; }
+dd { margin: 0; }
+.badge { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #e3e5e8; }
+.badge.ok { background: #dafbe1; color: #1a7f37; }
+.badge.warn { background: #fff8c5; color: #9a6700; }
+.badge.err { background: #ffebe9; color: #cf222e; }
+.error { color: #cf222e; }
+button { padding: 6px 14px; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; cursor: pointer; }
+.user { margin-left: auto; color: #656d76; font-size: 14px; }
+form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-bottom: 8px; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #656d76; }
+input { padding: 7px 10px; border: 1px solid #d0d7de; border-radius: 6px; font-size: 15px; min-width: 240px; }
+.hint { width: 100%; margin: 0; font-size: 13px; color: #656d76; }
+button:disabled { opacity: .5; cursor: wait; }
+.muted { color: #656d76; font-weight: normal; font-size: 13px; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.toolbar h2 { margin: 0 auto 0 0; }
+.toolbar input[type=search] { min-width: 220px; }
+select { padding: 7px 10px; border: 1px solid #d0d7de; border-radius: 6px; font-size: 14px; }
+label.inline { flex-direction: row; align-items: center; gap: 4px; }
+label.inline input { min-width: 0; }
+.dlg-list { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow-y: auto; border: 1px solid #e3e5e8; border-radius: 6px; }
+.dlg-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid #eef0f2; cursor: pointer; }
+.dlg-list li:hover { background: #f6f8fa; }
+.dlg-list li.sel { background: #ddf4ff; }
+.dlg-list .title { font-weight: 500; }
+.dlg-list .meta { margin-left: auto; font-size: 12px; color: #656d76; }
+.tag { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #eef0f2; color: #57606a; }
+main { max-width: 1200px; }
+section.card + section.card { margin-top: 16px; }
+.table-wrap { max-height: 65vh; overflow: auto; border: 1px solid #e3e5e8; border-radius: 6px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 6px 10px; border-bottom: 1px solid #eef0f2; text-align: left; vertical-align: top; }
+th { position: sticky; top: 0; background: #f6f8fa; font-weight: 600; }
+td.num { white-space: nowrap; text-align: right; color: #57606a; }
+td.caption { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #57606a; }
+td input, th input { min-width: 0; }
+tbody tr:hover { background: #f6f8fa; }
+td.final { font-weight: 500; color: #1f2328; }
+td.final.dup { color: #9a6700; }
+td.orig { color: #8c959f; font-size: 12px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spacer { flex: 1; }
+button.primary { background: #1f883d; color: #fff; border-color: #1a7f37; }
+button.link { border: 0; background: none; color: #0969da; padding: 0; font-size: 12px; }
+.bar { height: 6px; background: #eef0f2; border-radius: 3px; overflow: hidden; }
+.bar > div { height: 100%; background: #0969da; transition: width .5s; }
+.bar.total { height: 10px; margin-bottom: 12px; }
+.bar.total > div { background: #1f883d; }
+.dl-list { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow-y: auto; }
+.dl-list li { padding: 8px 0; border-bottom: 1px solid #eef0f2; }
+.dl-list .row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.dl-list .name { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-list .meta { font-size: 12px; color: #656d76; margin-top: 3px; }
+.dl-list li.st-done .bar > div, .dl-list li.st-skipped .bar > div { background: #1f883d; }
+.dl-list li.st-error .bar > div { background: #cf222e; }
+.dl-list li.st-canceled { opacity: .6; }

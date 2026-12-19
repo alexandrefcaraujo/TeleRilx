@@ -1,0 +1,23 @@
+# Segredos e sessão do Telegram (dá acesso total à conta!)
+.env
+data/
+*.session
+*.session-journal
+
+# Downloads
+downloads/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Diversos
+*.part
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+*:Zone.Identifier
+*:Zone.Identifier

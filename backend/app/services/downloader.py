@@ -1,0 +1,268 @@
+"""Background download queue.
+
+- N workers (MAX_PARALLEL in .env) consume an asyncio.Queue.
+- Each file is downloaded as "<name>.part" and renamed only when complete.
+- If the .part already exists, it resumes where it stopped.
+- If the final file already exists with the right size, it is skipped.
+- The pending queue is saved to data/queue.json every few seconds and
+  restored when the server starts (or right after login).
+"""
+import asyncio
+import itertools
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from telethon import errors
+
+from .. import telegram_client as tg
+
+# 512 KB chunks: Telegram requires aligned offsets and chunks that do not cross
+# a 1 MB boundary, so offsets that are multiples of 512 KB satisfy both rules.
+CHUNK = 512 * 1024
+MAX_ATTEMPTS = 4
+
+FINISHED = {"done", "skipped", "canceled", "error"}
+
+
+class _Canceled(Exception):
+    pass
+
+
+@dataclass
+class Job:
+    id: int
+    dialog_id: int
+    dialog_title: str
+    msg_id: int
+    name: str
+    path: Path
+    size: int | None
+    entity: object = field(default=None, repr=False)  # Telethon entity; None = resolve later
+    downloaded: int = 0
+    status: str = "queued"  # queued | downloading | done | skipped | canceled | error
+    error: str | None = None
+    speed: float = 0.0  # bytes/s
+
+    def public(self) -> dict:
+        return {
+            "id": self.id, "dialog_id": self.dialog_id, "dialog_title": self.dialog_title, "msg_id": self.msg_id,
+            "name": self.name, "path": str(self.path), "size": self.size,
+            "downloaded": self.downloaded, "status": self.status,
+            "error": self.error, "speed": round(self.speed),
+        }
+
+
+class DownloadManager:
+    def __init__(self) -> None:
+        self.jobs: dict[int, Job] = {}
+        self._queue: asyncio.Queue[Job] = asyncio.Queue()
+        self._ids = itertools.count(1)
+        self._cancel: set[int] = set()
+        self._workers: list[asyncio.Task] = []
+        self.queue_file: Path | None = None
+        self._restored = False
+        self._last_saved: str | None = None
+
+    # ---------- lifecycle ----------
+    def start(self, workers: int, queue_file: Path | None = None) -> None:
+        self.queue_file = queue_file
+        self._workers = [asyncio.create_task(self._worker()) for _ in range(workers)]
+        if queue_file:
+            self._workers.append(asyncio.create_task(self._autosave()))
+
+    async def stop(self) -> None:
+        for w in self._workers:
+            w.cancel()
+        await asyncio.gather(*self._workers, return_exceptions=True)
+        self.save()  # make sure the final state is on disk
+
+    # ---------- persistence ----------
+    def save(self) -> None:
+        """Save only what is still pending: queued, downloading or failed."""
+        if not self.queue_file or not self._restored:
+            return  # never overwrite the file before restoring what was in it
+        pending = [
+            {"dialog_id": j.dialog_id, "dialog_title": j.dialog_title, "msg_id": j.msg_id,
+             "name": j.name, "path": str(j.path), "size": j.size,
+             "status": "error" if j.status == "error" else "queued", "error": j.error}
+            for j in self.jobs.values() if j.status in ("queued", "downloading", "error")
+        ]
+        data = json.dumps(pending, ensure_ascii=False, indent=1)
+        if data == self._last_saved:
+            return
+        tmp = self.queue_file.with_suffix(".tmp")
+        tmp.write_text(data, encoding="utf-8")
+        os.replace(tmp, self.queue_file)  # atomic swap: never leaves a half-written JSON
+        self._last_saved = data
+
+    def restore(self) -> int:
+        """Reload the saved queue. Runs once (at a logged-in startup or after login)."""
+        if self._restored:
+            return 0
+        self._restored = True
+        if not self.queue_file or not self.queue_file.exists():
+            return 0
+        try:
+            saved = json.loads(self.queue_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0  # corrupted file: ignore it instead of breaking the app
+        active = {str(j.path) for j in self.jobs.values()}
+        n = 0
+        for it in saved:
+            if it["path"] in active:
+                continue
+            job = Job(next(self._ids), it["dialog_id"], it["dialog_title"], it["msg_id"],
+                      it["name"], Path(it["path"]), it["size"],
+                      status=it.get("status", "queued"), error=it.get("error"))
+            self.jobs[job.id] = job
+            if job.status == "queued":
+                self._queue.put_nowait(job)
+            n += 1
+        return n
+
+    async def _autosave(self) -> None:
+        while True:
+            await asyncio.sleep(3)
+            try:
+                self.save()
+            except OSError:
+                pass  # disk full/busy: try again next cycle
+
+    # ---------- operations ----------
+    def add(self, dialog_id: int, entity, dialog_title: str, folder: Path, items: list[dict]) -> list[int]:
+        """items: [{msg_id, name, size}]. Skips what is already queued/downloading."""
+        active = {str(j.path) for j in self.jobs.values() if j.status in ("queued", "downloading")}
+        new_ids = []
+        for it in items:
+            path = folder / it["name"]
+            if str(path) in active:
+                continue
+            job = Job(next(self._ids), dialog_id, dialog_title, it["msg_id"], it["name"], path, it["size"], entity)
+            self.jobs[job.id] = job
+            self._queue.put_nowait(job)
+            new_ids.append(job.id)
+        return new_ids
+
+    def cancel(self, job_id: int) -> None:
+        job = self.jobs.get(job_id)
+        if not job or job.status in FINISHED:
+            return
+        if job.status == "queued":
+            job.status = "canceled"  # the worker skips it when it comes off the queue
+        else:
+            self._cancel.add(job_id)  # the worker checks this between chunks
+
+    def cancel_all(self) -> None:
+        for job_id in list(self.jobs):
+            self.cancel(job_id)
+
+    def retry(self) -> int:
+        """Requeue failed or canceled jobs."""
+        n = 0
+        for job in self.jobs.values():
+            if job.status in ("error", "canceled"):
+                job.status, job.error, job.speed = "queued", None, 0.0
+                self._queue.put_nowait(job)
+                n += 1
+        return n
+
+    def clear_finished(self) -> None:
+        self.jobs = {k: j for k, j in self.jobs.items() if j.status not in ("done", "skipped", "canceled")}
+
+    def snapshot(self) -> dict:
+        jobs = [j.public() for j in self.jobs.values()]
+        counts: dict[str, int] = {}
+        for j in jobs:
+            counts[j["status"]] = counts.get(j["status"], 0) + 1
+        total = sum(j["size"] or 0 for j in jobs)
+        done = sum(j["downloaded"] for j in jobs)
+        return {
+            "jobs": jobs,
+            "summary": {"counts": counts, "total_bytes": total, "done_bytes": done,
+                        "speed": sum(j["speed"] for j in jobs if j["status"] == "downloading")},
+        }
+
+    # ---------- worker ----------
+    async def _worker(self) -> None:
+        while True:
+            job = await self._queue.get()
+            try:
+                if job.status == "queued":
+                    await self._run(job)
+            except _Canceled:
+                job.status = "canceled"
+            except Exception as exc:  # any final failure becomes an error status
+                job.status, job.error = "error", f"{type(exc).__name__}: {exc}"
+            finally:
+                job.speed = 0.0
+                self._cancel.discard(job.id)
+                self._queue.task_done()
+
+    async def _run(self, job: Job) -> None:
+        final = job.path
+        part = final.with_name(final.name + ".part")
+        final.parent.mkdir(parents=True, exist_ok=True)
+
+        # Already downloaded with the right size? Skip.
+        if final.exists() and (job.size is None or final.stat().st_size == job.size):
+            job.status, job.downloaded = "skipped", final.stat().st_size
+            return
+
+        job.status = "downloading"
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                await self._download(job, part)
+                break
+            except (_Canceled, asyncio.CancelledError):
+                raise
+            except errors.FloodWaitError as e:
+                # Telegram asked us to wait: wait and try again
+                job.error = f"Telegram pediu espera de {e.seconds}s"
+                await asyncio.sleep(e.seconds + 1)
+            except Exception as e:
+                if attempt == MAX_ATTEMPTS:
+                    raise
+                job.error = f"tentativa {attempt} falhou ({type(e).__name__}), tentando de novo"
+                await asyncio.sleep(2 ** attempt)  # growing backoff: 2, 4, 8 s
+
+        if job.size is not None and part.stat().st_size != job.size:
+            raise IOError(f"tamanho final {part.stat().st_size} ≠ esperado {job.size}")
+        os.replace(part, final)  # atomic rename
+        job.status, job.error, job.downloaded = "done", None, final.stat().st_size
+
+    async def _download(self, job: Job, part: Path) -> None:
+        # Re-fetch the message on every attempt: Telegram's "file reference"
+        # expires after a few hours, and a fresh message carries a valid one.
+        if job.entity is None:  # job restored from disk
+            job.entity = await tg.resolve_entity(job.dialog_id)
+        msg = await tg.client.get_messages(job.entity, ids=job.msg_id)
+        if msg is None or msg.document is None:
+            raise LookupError("mensagem apagada ou sem vídeo")
+
+        # Resume: keep the .part up to the last complete chunk
+        offset = part.stat().st_size if part.exists() else 0
+        offset -= offset % CHUNK
+
+        with open(part, "r+b" if part.exists() else "wb") as fh:
+            fh.truncate(offset)
+            fh.seek(offset)
+            job.downloaded = offset
+            win_t, win_b = time.monotonic(), offset  # window used to compute speed
+
+            async for chunk in tg.client.iter_download(
+                msg.document, offset=offset, request_size=CHUNK, file_size=job.size
+            ):
+                if job.id in self._cancel:
+                    raise _Canceled  # the .part stays so it can resume later
+                fh.write(chunk)
+                job.downloaded += len(chunk)
+                now = time.monotonic()
+                if now - win_t >= 1:
+                    job.speed = (job.downloaded - win_b) / (now - win_t)
+                    win_t, win_b = now, job.downloaded
+
+
+manager = DownloadManager()

@@ -1,0 +1,6 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+telethon>=1.36
+pydantic-settings>=2.4
+cryptg>=0.4  # much faster Telethon downloads (crypto in C)
+pytest>=8

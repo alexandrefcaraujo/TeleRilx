@@ -1,0 +1,87 @@
+"""Paginated list of the videos in a group/channel."""
+from fastapi import APIRouter, Depends, HTTPException
+from telethon import types
+
+from .. import telegram_client as tg
+from ..deps import require_auth
+from ..services import naming
+
+router = APIRouter(prefix="/api", tags=["videos"], dependencies=[Depends(require_auth)])
+
+VIDEO_FILTER = types.InputMessagesFilterVideo()
+
+
+async def resolve_entity(dialog_id: int):
+    """Route-friendly version: turns "not found" into HTTP 404."""
+    try:
+        return await tg.resolve_entity(dialog_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
+def original_file_name(msg) -> str | None:
+    """File name at upload time (not every video has one)."""
+    doc = msg.document
+    if not doc:
+        return None
+    for attr in doc.attributes:
+        if isinstance(attr, types.DocumentAttributeFilename):
+            return attr.file_name
+    return None
+
+
+def video_dict(msg) -> dict:
+    f = msg.file  # Telethon shortcut with size, duration, mime_type etc.
+    return {
+        "msg_id": msg.id,
+        "date": msg.date.isoformat(),
+        "file_name": original_file_name(msg),
+        "caption": msg.message or "",
+        "size": f.size,
+        "duration": f.duration,  # seconds (may be None)
+        "width": f.width,
+        "height": f.height,
+        "mime": f.mime_type,
+        # Videos sent together as an "album" share the same grouped_id
+        "grouped_id": msg.grouped_id,
+    }
+
+
+@router.get("/dialogs/{dialog_id}/videos")
+async def list_videos(
+    dialog_id: int, offset_id: int = 0, limit: int = 100, order: str = "asc", strategy: str = "auto"
+) -> dict:
+    """Videos in the chat.
+
+    order=asc  -> oldest first (usually the lesson order)
+    order=desc -> newest first
+    Pagination: pass the previous response's next_offset as offset_id.
+    strategy: naming rule (auto | caption | file), see services/naming.py
+    """
+    if strategy not in naming.STRATEGIES:
+        raise HTTPException(400, f"strategy deve ser um de {naming.STRATEGIES}")
+    limit = max(1, min(limit, 200))
+    entity = await resolve_entity(dialog_id)
+    reverse = order == "asc"
+
+    items = [
+        video_dict(m)
+        async for m in tg.client.iter_messages(
+            entity, limit=limit, offset_id=offset_id, reverse=reverse, filter=VIDEO_FILTER
+        )
+    ]
+    # Suggested final name (no order prefix; that depends on the full list)
+    for item in items:
+        item["name"] = naming.base_name(item, strategy)
+
+    # Total videos in the chat: asking for 0 messages returns just the count
+    total = None
+    if offset_id == 0:
+        total = (await tg.client.get_messages(entity, limit=0, filter=VIDEO_FILTER)).total
+
+    return {
+        "total": total,
+        "items": items,
+        # Fewer than the limit means we reached the end
+        "next_offset": items[-1]["msg_id"] if len(items) == limit else None,
+    }

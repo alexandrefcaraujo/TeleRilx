@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TeleRilx</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>TeleRilx</h1>
+    <span id="badge" class="badge">verificando…</span>
+    <span id="user" class="user"></span>
+    <button id="logout" hidden>Sair</button>
+  </header>
+
+  <main>
+    <!-- Login: only one of the three forms is visible at a time -->
+    <section id="login" class="card" hidden>
+      <h2>Entrar no Telegram</h2>
+
+      <form id="form-phone">
+        <label>Telefone (com DDI e DDD)
+          <input name="phone" placeholder="+5565999999999" required autocomplete="tel">
+        </label>
+        <button type="submit">Enviar código</button>
+      </form>
+
+      <form id="form-code" hidden>
+        <p class="hint">O código chegou no seu app do Telegram (conversa "Telegram").</p>
+        <label>Código
+          <input name="code" inputmode="numeric" required autocomplete="one-time-code">
+        </label>
+        <button type="submit">Entrar</button>
+        <button type="button" id="back">Trocar número</button>
+      </form>
+
+      <form id="form-password" hidden>
+        <p class="hint">Sua conta tem verificação em duas etapas.</p>
+        <label>Senha 2FA
+          <input name="password" type="password" required autocomplete="current-password">
+        </label>
+        <button type="submit">Confirmar</button>
+      </form>
+
+      <p id="login-error" class="error"></p>
+    </section>
+
+    <section id="home" class="card" hidden>
+      <div class="toolbar">
+        <h2>Grupos e canais <span id="dlg-count" class="muted"></span></h2>
+        <input id="dlg-search" type="search" placeholder="Buscar por nome ou @">
+        <select id="dlg-folder"><option value="">Todas as pastas</option></select>
+        <label class="inline"><input id="dlg-archived" type="checkbox" checked> arquivados</label>
+        <button id="dlg-refresh" title="Buscar de novo no Telegram">↻</button>
+      </div>
+      <ul id="dlg-list" class="dlg-list"></ul>
+    </section>
+
+    <section id="videos" class="card" hidden>
+      <div class="toolbar">
+        <h2 id="vid-title">Vídeos</h2>
+        <span id="vid-summary" class="muted"></span>
+        <select id="vid-order">
+          <option value="asc">Mais antigos primeiro</option>
+          <option value="desc">Mais novos primeiro</option>
+        </select>
+        <select id="vid-strategy" title="De onde vem o nome do arquivo">
+          <option value="auto">Nome: legenda → arquivo</option>
+          <option value="caption">Nome: só legenda</option>
+          <option value="file">Nome: só nome do arquivo</option>
+        </select>
+        <label class="inline"><input id="vid-prefix" type="checkbox" checked> prefixo 001</label>
+      </div>
+      <div class="table-wrap">
+        <table id="vid-table">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="vid-all" title="Marcar todos"></th>
+              <th>#</th><th>Nome final</th><th>Nome original</th><th>Legenda</th>
+              <th>Duração</th><th>Tamanho</th><th>Data</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="toolbar">
+        <button id="vid-more" hidden>Carregar mais</button>
+        <span id="vid-selected" class="muted"></span>
+        <span class="spacer"></span>
+        <button id="vid-dl-selected" class="primary" disabled>Baixar selecionados</button>
+        <button id="vid-dl-all">Baixar todos do canal</button>
+      </div>
+      <p id="vid-dl-msg" class="muted"></p>
+    </section>
+
+    <section id="downloads" class="card" hidden>
+      <div class="toolbar">
+        <h2>Downloads</h2>
+        <span id="dl-summary" class="muted"></span>
+        <span class="spacer"></span>
+        <button id="dl-retry">Tentar de novo os com erro</button>
+        <button id="dl-cancel-all">Cancelar tudo</button>
+        <button id="dl-clear">Limpar concluídos</button>
+      </div>
+      <div class="bar total"><div id="dl-total-bar"></div></div>
+      <ul id="dl-list" class="dl-list"></ul>
+    </section>
+
+    <section class="card">
+      <h2>Status</h2>
+      <dl id="status"></dl>
+      <button id="refresh">Atualizar</button>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
