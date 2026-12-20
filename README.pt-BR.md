@@ -35,7 +35,7 @@ os nomes. O TeleRilx lê a legenda e os dados de cada vídeo, monta um nome prev
    pip install -r requirements.txt
    copy .env.example .env   # depois edite o .env
    cd backend
-   uvicorn app.main:app --host 127.0.0.1 --port 8000
+   uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3
    ```
 3. Abra <http://127.0.0.1:8000> e faça login. O código chega no seu app do Telegram.
 

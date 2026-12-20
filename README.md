@@ -79,7 +79,7 @@ TeleRilx/
    pip install -r requirements.txt
    copy .env.example .env   # then edit .env
    cd backend
-   uvicorn app.main:app --host 127.0.0.1 --port 8000
+   uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3
    ```
 
    **Linux / macOS / WSL**
@@ -87,7 +87,7 @@ TeleRilx/
    python3 -m venv .venv && source .venv/bin/activate
    pip install -r requirements.txt
    cp .env.example .env     # then edit .env
-   cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000
+   cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3
    ```
 3. Open <http://127.0.0.1:8000> and log in. The login code arrives in your Telegram app.
    Interactive API docs: <http://127.0.0.1:8000/docs>

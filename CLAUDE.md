@@ -32,7 +32,7 @@ Repo: https://github.com/alexandrefcaraujo/TeleRilx (public, MIT). Current versi
 python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 
 # run the app (from backend/)
-cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3 --reload
 # UI: http://127.0.0.1:8000   API docs: http://127.0.0.1:8000/docs
 
 # tests (from backend/) — use fake credentials via tests/conftest.py, no network

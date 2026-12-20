@@ -1,7 +1,10 @@
 """FastAPI entry point.
 
 Run from the backend/ folder:
-    uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+    uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3 --reload
+
+The timeout matters: an open page holds a live progress connection (SSE) that
+never ends, so without it Ctrl+C would hang and skip the final queue save.
 """
 from contextlib import asynccontextmanager
 
