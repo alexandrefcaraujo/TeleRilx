@@ -27,16 +27,17 @@ in the background.
 - **Naming rules** with a live preview: caption → original file name → `video_<id>`, `001 -` order prefix, duplicate handling.
 - **Filename cleanup**: strips emoji (including ZWJ sequences, flags and keycaps), symbols and uploader credits, maps styled Unicode letters (𝐀𝐮𝐥𝐚) to plain text, and enforces Windows-safe names. Accents are kept.
 - **Background download queue**: parallel workers, live progress over Server-Sent Events, retries with backoff, Telegram `FLOOD_WAIT` handling.
-- **Resumable**: files are written as `.part` and renamed only when complete; interrupted downloads continue from the last chunk, finished files are skipped.
+- **Resumable**: files are written as `.part` and renamed only when complete; interrupted downloads continue from the last chunk, finished files are skipped and never overwritten.
+- **One folder per chat**: chats with the same title get separate folders (`Title`, `Title (2)`).
 - **Persistent queue**: pending jobs survive a server restart (`data/queue.json`).
-- **Tested**: 34 pytest tests, including a fake Telegram client for the downloader. CI runs them on every push.
+- **Tested**: 49 pytest tests, including a fake Telegram client for the downloader. CI runs them on every push.
 
 ## Architecture
 
 ```
 Browser (frontend/)  ──HTTP/SSE──▶  FastAPI (backend/app)  ──MTProto──▶  Telegram
                                         │
-                                        ├── data/        session + queue.json (never committed)
+                                        ├── data/        session + queue.json + folders.json (never committed)
                                         └── downloads/<channel>/<files>
 ```
 

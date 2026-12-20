@@ -12,6 +12,7 @@ from ..config import settings
 from ..deps import require_auth
 from ..services import naming
 from ..services.downloader import manager
+from ..services.folders import registry
 from .videos import VIDEO_FILTER, resolve_entity, video_dict
 
 router = APIRouter(prefix="/api/downloads", tags=["downloads"], dependencies=[Depends(require_auth)])
@@ -46,7 +47,7 @@ async def enqueue(body: EnqueueIn) -> dict:
         if wanted is None or v["msg_id"] in wanted:
             items.append({"msg_id": v["msg_id"], "name": name, "size": v["size"]})
 
-    folder = settings.download_dir / naming.sanitize(title)
+    folder = settings.download_dir / registry.folder_for(body.dialog_id, title)
     ids = manager.add(body.dialog_id, entity, title, folder, items)
     return {"queued": len(ids), "ignored": len(items) - len(ids), "folder": str(folder)}
 

@@ -9,7 +9,7 @@
 | 2. Groups | `GET /api/dialogs` and `GET /api/folders`, search and folder filter |
 | 3. Videos | `GET /api/dialogs/{id}/videos`, paginated, oldest first, with total count |
 | 4. Naming | `services/naming.py`: caption → file name → `video_<id>`, `001 -` prefix, dedupe, Windows-safe cleanup (emoji, symbols, credits, styled letters) |
-| 5. Downloads | Background queue, SSE progress, `.part` resume, retries/backoff, `FLOOD_WAIT`, cancel/retry/clear |
+| 5. Downloads | Background queue, SSE progress, `.part` resume, retries/backoff, `FLOOD_WAIT`, cancel/retry/clear, one folder per chat |
 | 6. Polish (partial) | Persistent queue (`data/queue.json`), `MAX_PARALLEL`, `tools/rename_existing.py`, CI |
 
 ## Naming rule

@@ -1,9 +1,11 @@
 """Background download queue.
 
 - N workers (MAX_PARALLEL in .env) consume an asyncio.Queue.
-- Each file is downloaded as "<name>.part" and renamed only when complete.
+- Each file is downloaded as "<name>.<chat id>_<message id>.part" and renamed
+  only when complete.
 - If the .part already exists, it resumes where it stopped.
-- If the final file already exists with the right size, it is skipped.
+- If the final file already exists with the right size, it is skipped; with a
+  different size it is another video, so the job fails instead of replacing it.
 - The pending queue is saved to data/queue.json every few seconds and
   restored when the server starts (or right after login).
 """
@@ -45,6 +47,12 @@ class Job:
     status: str = "queued"  # queued | downloading | done | skipped | canceled | error
     error: str | None = None
     speed: float = 0.0  # bytes/s
+
+    @property
+    def part_path(self) -> Path:
+        """Temporary file. The ids tie it to one video: two videos may share the
+        same final name, and resuming from the other's .part would corrupt the file."""
+        return self.path.with_name(f"{self.path.name}.{self.dialog_id}_{self.msg_id}.part")
 
     def public(self) -> dict:
         return {
@@ -203,16 +211,18 @@ class DownloadManager:
 
     async def _run(self, job: Job) -> None:
         final = job.path
-        part = final.with_name(final.name + ".part")
+        part = job.part_path
         final.parent.mkdir(parents=True, exist_ok=True)
 
         # Already downloaded with the right size? Skip.
         if final.exists() and (job.size is None or final.stat().st_size == job.size):
             job.status, job.downloaded = "skipped", final.stat().st_size
             return
+        self._check_free(final)  # fail now rather than after downloading everything
 
         job.status = "downloading"
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        attempt = 1  # counts real failures only, not the waits Telegram asks for
+        while True:  # leaves only by finishing the download or by raising
             try:
                 await self._download(job, part)
                 break
@@ -221,17 +231,35 @@ class DownloadManager:
             except errors.FloodWaitError as e:
                 # Telegram asked us to wait: wait and try again
                 job.error = f"Telegram pediu espera de {e.seconds}s"
-                await asyncio.sleep(e.seconds + 1)
+                await self._wait(job, e.seconds + 1)
             except Exception as e:
                 if attempt == MAX_ATTEMPTS:
                     raise
                 job.error = f"tentativa {attempt} falhou ({type(e).__name__}), tentando de novo"
-                await asyncio.sleep(2 ** attempt)  # growing backoff: 2, 4, 8 s
+                await self._wait(job, 2 ** attempt)  # growing backoff: 2, 4, 8 s
+                attempt += 1
 
         if job.size is not None and part.stat().st_size != job.size:
             raise IOError(f"tamanho final {part.stat().st_size} ≠ esperado {job.size}")
+        self._check_free(final)  # it may have appeared during the download
         os.replace(part, final)  # atomic rename
         job.status, job.error, job.downloaded = "done", None, final.stat().st_size
+
+    @staticmethod
+    def _check_free(final: Path) -> None:
+        """os.replace overwrites silently: never let it destroy a finished file."""
+        if final.exists():
+            raise FileExistsError("já existe outro arquivo com este nome; renomeie-o ou mova-o e tente de novo")
+
+    async def _wait(self, job: Job, seconds: int) -> None:
+        """Sleep in 1 s steps so a cancel takes effect during long waits."""
+        job.speed = 0.0
+        for _ in range(seconds):
+            if job.id in self._cancel:
+                raise _Canceled
+            await asyncio.sleep(1)
+        if job.id in self._cancel:
+            raise _Canceled
 
     async def _download(self, job: Job, part: Path) -> None:
         # Re-fetch the message on every attempt: Telegram's "file reference"

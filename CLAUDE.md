@@ -71,6 +71,8 @@ backend/app/
                        POST /{id}/cancel, /cancel-all, /retry, /clear
   services/
     naming.py          base_name(), sanitize(), clean_text(), with_prefix(), dedupe()
+    folders.py         FolderRegistry: one folder per chat, "Title (2)" when titles collide;
+                       owners saved to data/folders.json
     downloader.py      DownloadManager: asyncio.Queue + N workers, .part files, resume,
                        retries, FLOOD_WAIT, cancel, persistence to data/queue.json
 backend/tools/rename_existing.py
@@ -97,8 +99,11 @@ frontend/              index.html, app.js, style.css — plain JS, no build step
 - Chunk size 512 KB; resume offset is rounded **down** to a 512 KB multiple (Telegram requires
   aligned offsets and chunks that do not cross a 1 MB boundary).
 - Re-fetch the message on every attempt (file references expire).
-- Write to `<name>.part`, verify size, then `os.replace` to the final name.
-- Final file exists with the expected size → status `skipped`.
+- Write to `<name>.<dialog_id>_<msg_id>.part`, verify size, then `os.replace` to the final
+  name. The ids keep a video from resuming another one's `.part` when names collide.
+- `FLOOD_WAIT` does not count as an attempt; waits are cancelable.
+- Final file exists with the expected size → status `skipped`; with another size → `error`.
+  A finished file is never overwritten.
 - Cancel keeps the `.part` so a retry resumes.
 - `save()` never writes before `restore()` ran (avoids wiping a saved queue).
 - Restored jobs have `entity=None` and resolve it lazily via `tg.resolve_entity`.

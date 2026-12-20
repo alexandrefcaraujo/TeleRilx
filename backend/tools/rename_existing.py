@@ -10,6 +10,7 @@ Usage (from backend/):
 """
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -18,17 +19,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.naming import VIDEO_EXTS, sanitize, split_ext  # noqa: E402
 
 
+# ".part", or ".<chat id>_<message id>.part" as written by the downloader
+_PART = re.compile(r"(?:\.-?\d+_\d+)?\.part$")
+
+
 def new_name(path: Path) -> str:
     if path.is_dir():
         return sanitize(path.name) or path.name
     name = path.name
-    part = name.endswith(".part")
-    if part:
-        name = name[: -len(".part")]
+    m = _PART.search(name)
+    part = m.group() if m else ""  # kept as is, so the download can still resume
+    name = name.removesuffix(part)
     stem, ext = split_ext(name)
     if not ext:  # not a video: leave it alone
         return path.name
-    return sanitize(stem) + ext + (".part" if part else "")
+    return sanitize(stem) + ext + part
 
 
 def main() -> None:

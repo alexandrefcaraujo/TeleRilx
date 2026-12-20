@@ -2,6 +2,8 @@
 import asyncio
 from types import SimpleNamespace
 
+from telethon import errors
+
 from app import telegram_client as tg
 from app.services import downloader
 from app.services.downloader import CHUNK, DownloadManager
@@ -20,14 +22,18 @@ _real_sleep = asyncio.sleep
 class FakeClient:
     """Mimics get_messages and iter_download; records the requested offsets."""
 
-    def __init__(self, fail_times=0, delay=0.0):
+    def __init__(self, fail_times=0, delay=0.0, flood_times=0):
         self.offsets, self.fail_times, self.delay = [], fail_times, delay
+        self.flood_times = flood_times
 
     async def get_messages(self, entity, ids):
         return SimpleNamespace(document=object())
 
     async def iter_download(self, doc, offset, request_size, file_size):
         self.offsets.append(offset)
+        if self.flood_times:
+            self.flood_times -= 1
+            raise errors.FloodWaitError(request=None, capture=5)
         if self.fail_times:
             self.fail_times -= 1
             raise ConnectionError("rede caiu")
@@ -62,7 +68,7 @@ def test_full_download(tmp_path, monkeypatch):
     job = m.jobs[ids[0]]
     assert job.status == "done"
     assert (tmp_path / "a.mp4").read_bytes() == DATA
-    assert not (tmp_path / "a.mp4.part").exists()
+    assert not (tmp_path / "a.mp4.-100_1.part").exists()
 
 
 def test_skip_existing(tmp_path, monkeypatch):
@@ -74,9 +80,32 @@ def test_skip_existing(tmp_path, monkeypatch):
     assert fake.offsets == []  # never touched Telegram
 
 
+def test_never_overwrites_a_different_file(tmp_path, monkeypatch):
+    (tmp_path / "a.mp4").write_bytes(b"another finished video")
+    m = DownloadManager()
+    fake = FakeClient()
+    ids = run(m, [{"msg_id": 1, "name": "a.mp4", "size": SIZE}], tmp_path, fake, monkeypatch)
+    assert m.jobs[ids[0]].status == "error"
+    assert fake.offsets == []  # fails before downloading anything
+    assert (tmp_path / "a.mp4").read_bytes() == b"another finished video"
+
+
+def test_file_that_appears_during_download_is_kept(tmp_path, monkeypatch):
+    async def create_final(manager, ids):
+        while not manager.jobs[ids[0]].downloaded:
+            await _real_sleep(0.001)
+        (tmp_path / "a.mp4").write_bytes(b"another finished video")
+
+    m = DownloadManager()
+    ids = run(m, [{"msg_id": 1, "name": "a.mp4", "size": SIZE}], tmp_path, FakeClient(delay=0.005),
+              monkeypatch, until=create_final)
+    assert m.jobs[ids[0]].status == "error"
+    assert (tmp_path / "a.mp4").read_bytes() == b"another finished video"
+
+
 def test_resume_part_aligned(tmp_path, monkeypatch):
     # .part with 2.5 chunks: must roll back to 2 chunks and continue from there
-    (tmp_path / "a.mp4.part").write_bytes(DATA[: CHUNK * 2 + 1000])
+    (tmp_path / "a.mp4.-100_1.part").write_bytes(DATA[: CHUNK * 2 + 1000])
     m = DownloadManager()
     fake = FakeClient()
     run(m, [{"msg_id": 1, "name": "a.mp4", "size": SIZE}], tmp_path, fake, monkeypatch)
@@ -98,6 +127,42 @@ def test_gives_up_after_max_attempts(tmp_path, monkeypatch):
     assert m.jobs[ids[0]].status == "error"
 
 
+def test_flood_wait_does_not_use_up_attempts(tmp_path, monkeypatch):
+    m = DownloadManager()
+    fake = FakeClient(flood_times=downloader.MAX_ATTEMPTS + 2)
+    ids = run(m, [{"msg_id": 1, "name": "a.mp4", "size": SIZE}], tmp_path, fake, monkeypatch)
+    assert m.jobs[ids[0]].status == "done"
+    assert (tmp_path / "a.mp4").read_bytes() == DATA
+
+
+def test_cancel_during_flood_wait(tmp_path, monkeypatch):
+    """Telegram keeps asking to wait: cancel must work without any chunk arriving."""
+    async def cancel_while_waiting(manager, ids):
+        while not manager.jobs[ids[0]].error:
+            await _real_sleep(0)
+        manager.cancel(ids[0])
+
+    m = DownloadManager()
+    fake = FakeClient(flood_times=10**9)
+    ids = run(m, [{"msg_id": 1, "name": "a.mp4", "size": SIZE}], tmp_path, fake,
+              monkeypatch, until=cancel_while_waiting)
+    assert m.jobs[ids[0]].status == "canceled"
+
+
+def test_part_of_another_video_is_not_resumed(tmp_path, monkeypatch):
+    """Same final name, different video: starting from its .part would mix the two."""
+    other = b"x" * (CHUNK * 2)
+    leftovers = ["a.mp4.part", "a.mp4.-100_2.part", "a.mp4.-200_1.part"]  # old format, other message, other chat
+    for name in leftovers:
+        (tmp_path / name).write_bytes(other)
+    m = DownloadManager()
+    fake = FakeClient()
+    run(m, [{"msg_id": 1, "name": "a.mp4", "size": SIZE}], tmp_path, fake, monkeypatch)
+    assert fake.offsets == [0]
+    assert (tmp_path / "a.mp4").read_bytes() == DATA
+    assert all((tmp_path / name).read_bytes() == other for name in leftovers)
+
+
 def test_cancel_keeps_part(tmp_path, monkeypatch):
     async def cancel_soon(manager, ids):
         while manager.jobs[ids[0]].downloaded < CHUNK * 2:
@@ -108,7 +173,7 @@ def test_cancel_keeps_part(tmp_path, monkeypatch):
     ids = run(m, [{"msg_id": 1, "name": "a.mp4", "size": SIZE}], tmp_path, FakeClient(delay=0.002),
               monkeypatch, until=cancel_soon)
     assert m.jobs[ids[0]].status == "canceled"
-    assert (tmp_path / "a.mp4.part").exists()
+    assert (tmp_path / "a.mp4.-100_1.part").exists()
     assert not (tmp_path / "a.mp4").exists()
 
 
@@ -141,7 +206,7 @@ def test_queue_persists_and_restores(tmp_path, monkeypatch):
     asyncio.run(first_run())
     saved = __import__("json").loads(queue_file.read_text(encoding="utf-8"))
     assert [it["msg_id"] for it in saved] == [1, 2, 3]
-    assert (tmp_path / "1.mp4.part").exists()
+    assert (tmp_path / "1.mp4.-100_1.part").exists()
 
     async def second_run():
         fake = FakeClient()
