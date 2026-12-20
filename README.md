@@ -9,7 +9,6 @@ from your groups and channels **with clean, ordered file names**.
 
 [Versão em português](README.pt-BR.md)
 
-Add a screenshot: save it as docs/screenshot.png and uncomment the line below
 ![TeleRilx](docs/screenshot.png)
 
 ## Why
