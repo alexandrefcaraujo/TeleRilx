@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.env)",
+      "Read(./data/**)",
+      "Read(./downloads/**)",
+      "Edit(./.env)",
+      "Edit(./data/**)",
+      "Bash(cat .env)",
+      "Bash(cat data/*)",
+      "Bash(git push --force)",
+      "Bash(git push -f)"
+    ]
+  }
+}
