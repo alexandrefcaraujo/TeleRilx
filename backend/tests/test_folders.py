@@ -6,7 +6,7 @@ import pytest
 
 from app.config import settings
 from app.routers import downloads
-from app.services.folders import folder_for
+from app.services.folders import folder_for, peek_folder
 from app.services.store import Store
 
 
@@ -40,6 +40,13 @@ def test_real_title_equal_to_a_generated_one(store):
     folder_for(store, -1, "Curso")
     folder_for(store, -2, "Curso")
     assert folder_for(store, -3, "Curso (2)") == "Curso (2) (2)"
+
+
+def test_peek_does_not_reserve(store):
+    folder_for(store, -1, "Curso")
+    assert peek_folder(store, -2, "Curso") == "Curso (2)"
+    assert peek_folder(store, -3, "Outro") == "Outro"
+    assert store.folder_owners() == {"curso": -1}
 
 
 def test_title_without_usable_characters(store):
@@ -86,6 +93,28 @@ def test_enqueue_skips_videos_in_the_history(fake_chats, store):
     r = enqueue(dialog_id=-1)
     assert (r["queued"], r["already_downloaded"]) == (1, 1)
     assert [j.msg_id for j in fake_chats.jobs.values()] == [2]
+
+
+def test_enqueue_skips_videos_on_disk(fake_chats, store, tmp_path, monkeypatch):
+    monkeypatch.setattr(downloads.settings, "download_dir", tmp_path)
+    (tmp_path / "Curso").mkdir()
+    (tmp_path / "Curso" / "Aula 1.mp4").write_bytes(b"0" * 10)  # same name and size
+    (tmp_path / "Curso" / "Aula 2.mp4").write_bytes(b"0" * 9)  # different size: another file
+    r = enqueue(dialog_id=-1)
+    assert (r["queued"], r["already_downloaded"]) == (1, 1)
+    assert [j.msg_id for j in fake_chats.jobs.values()] == [2]
+    assert store.get_download(-1, 1)["status"] == "skipped"
+
+
+def test_enqueue_skips_exact_deduped_name(fake_chats, store, tmp_path, monkeypatch):
+    """Two videos named "Aula": the second is "Aula (2).mp4", which only the exact check finds."""
+    monkeypatch.setattr(downloads.settings, "download_dir", tmp_path)
+    monkeypatch.setattr(downloads, "video_dict", lambda m: {"msg_id": m.id, "caption": "Aula", "size": 10})
+    (tmp_path / "Curso").mkdir()
+    (tmp_path / "Curso" / "Aula (2).mp4").write_bytes(b"0" * 10)
+    r = enqueue(dialog_id=-1, msg_ids=[2])
+    assert (r["queued"], r["already_downloaded"]) == (0, 1)
+    assert store.downloaded_ids(-1) == {2}
 
 
 def test_enqueue_redownload_ignores_the_history(fake_chats, store):

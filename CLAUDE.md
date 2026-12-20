@@ -67,9 +67,12 @@ backend/app/
                        GET /api/folders (Telegram folders with explicit chat lists)
     videos.py          GET /api/dialogs/{id}/videos (InputMessagesFilterVideo, paginated,
                        order=asc default, strategy=auto|caption|file, returns total + name +
-                       downloaded; skips messages without a file)
+                       downloaded per video + downloaded_count; skips messages without a
+                       file; records videos found on disk, so this GET writes to the db)
     downloads.py       POST /api/downloads (enqueue; computes prefix+dedupe over the FULL
-                       oldest-first list; skips videos in the history unless redownload=true),
+                       oldest-first list; unless redownload=true, skips videos that are
+                       downloaded per library.mark_downloaded or whose exact final name is
+                       on disk with the same size, and records those as skipped),
                        GET /api/downloads, GET /events (SSE every 1 s),
                        POST /{id}/cancel, /cancel-all, /retry, /clear
   services/
@@ -79,12 +82,16 @@ backend/app/
                        version in PRAGMA user_version; migrations in Store._migrate, one
                        transaction each. v1 imports the old queue.json/folders.json and
                        renames them to *.migrated.
-    folders.py         folder_for(): one folder per chat, "Title (2)" when titles collide
+    folders.py         folder_for(): one folder per chat, "Title (2)" when titles collide;
+                       peek_folder(): same answer without reserving it (read-only uses)
+    library.py         mark_downloaded(): history first, then the chat's folder on disk: a
+                       file whose name matches base_name() under ANY strategy, with or without
+                       the "NNN - " prefix, AND the exact size. Disk finds -> history "skipped"
     downloader.py      DownloadManager: asyncio.Queue + N workers, .part files, resume,
                        retries, FLOOD_WAIT, cancel, queue persistence and history via Store
 backend/tools/rename_existing.py
 backend/tests/         conftest.py (fake env), test_naming.py, test_downloader.py (fake client),
-                       test_store.py, test_folders.py (+ enqueue), test_videos.py,
+                       test_store.py, test_folders.py (+ enqueue), test_videos.py, test_library.py,
                        test_rename_existing.py; every database test uses a temp file
 frontend/              index.html, app.js, style.css — plain JS, no build step. UI text is
                        Portuguese on purpose (it is his personal tool).
@@ -133,5 +140,8 @@ frontend/              index.html, app.js, style.css — plain JS, no build step
 - Videos sent as generic documents (`.mkv`/`.avi` without the video attribute) are not listed.
 - Name preview only considers rows already loaded in the table.
 - The download history only knows videos finished after it was added; files
-  downloaded before carry no message id, so they cannot be backfilled.
+  downloaded before carry no message id; they are recognized only by the disk check
+  (not deduped "(2)" names in the video list, nor files renamed/moved by hand).
+- "X de Y baixados" counts the history: disk finds enter it only for loaded pages or
+  when "Baixar todos" runs, so it can be low until then.
 - Ideas: date/size filters, file logging, subfolders per forum topic, optional React/Vite UI.

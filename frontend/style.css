@@ -46,6 +46,8 @@ td input, th input { min-width: 0; }
 tbody tr:hover { background: #f6f8fa; }
 td.final { font-weight: 500; color: #1f2328; }
 td.final.dup { color: #9a6700; }
+.ok-mark { color: #1a7f37; font-weight: 700; }
+#vid-table.only-new tr.downloaded { display: none; }
 td.orig { color: #8c959f; font-size: 12px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spacer { flex: 1; }
 button.primary { background: #1f883d; color: #fff; border-color: #1a7f37; }

@@ -29,9 +29,10 @@ in the background.
 - **Background download queue**: parallel workers, live progress over Server-Sent Events, retries with backoff, Telegram `FLOOD_WAIT` handling.
 - **Resumable**: files are written as `.part` and renamed only when complete; interrupted downloads continue from the last chunk, finished files are skipped and never overwritten.
 - **One folder per chat**: chats with the same title get separate folders (`Title`, `Title (2)`).
-- **Download history**: finished videos are recorded by chat and message id in a local SQLite database, so the app knows what you already have even after you rename or move the file to another folder or drive. They are skipped when you enqueue again (unless you tick *baixar de novo*) and marked in the video list.
+- **Download history**: finished videos are recorded by chat and message id in a local SQLite database, so the app knows what you already have even after you rename or move the file to another folder or drive. Videos downloaded before the history existed are recognized on disk (same name under any naming rule, with or without the `001 -` prefix, and the exact same size) and added to it.
+- **Downloaded videos at a glance**: a ✓ on each downloaded video, updated live when a queued download finishes; a "só não baixados" filter; "120 de 280 baixados" in the summary. "Baixar todos" skips downloaded videos without queueing them (unless you tick *baixar de novo*).
 - **Persistent queue**: pending jobs survive a server restart.
-- **Tested**: 64 pytest tests, including a fake Telegram client for the downloader. CI runs them on every push.
+- **Tested**: 82 pytest tests, including a fake Telegram client for the downloader. CI runs them on every push.
 
 ## Architecture
 
@@ -60,6 +61,7 @@ TeleRilx/
 │   │   └── services/
 │   │       ├── naming.py        # naming + filename cleanup rules
 │   │       ├── store.py         # SQLite: history, queue, folder owners
+│   │       ├── library.py       # already downloaded? history, then disk
 │   │       ├── folders.py       # one folder per chat
 │   │       └── downloader.py    # queue, resume, retries
 │   ├── tools/rename_existing.py # apply the current naming rule to downloaded files

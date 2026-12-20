@@ -1,11 +1,13 @@
 """Paginated list of the videos in a group/channel."""
 from fastapi import APIRouter, Depends, HTTPException
-from telethon import types
+from telethon import types, utils
 
 from .. import telegram_client as tg
 from ..deps import require_auth
-from ..services import naming
+from ..config import settings
+from ..services import library, naming
 from ..services.downloader import manager
+from ..services.folders import peek_folder
 
 router = APIRouter(prefix="/api", tags=["videos"], dependencies=[Depends(require_auth)])
 
@@ -74,10 +76,13 @@ async def list_videos(
     # longer serves): skip them instead of failing the whole page.
     items = [video_dict(m) for m in messages if m.file]
     # Suggested final name (no order prefix; that depends on the full list)
-    downloaded = manager.store.downloaded_ids(dialog_id) if manager.store else set()
     for item in items:
         item["name"] = naming.base_name(item, strategy)
-        item["downloaded"] = item["msg_id"] in downloaded  # in the history, wherever the file is now
+
+    # downloaded: in the history (wherever the file is now) or found in the chat's folder
+    title = utils.get_display_name(entity) or str(dialog_id)
+    folder = settings.download_dir / peek_folder(manager.store, dialog_id, title)
+    library.mark_downloaded(manager.store, dialog_id, title, folder, items)
 
     # Total videos in the chat: asking for 0 messages returns just the count
     total = None
@@ -86,6 +91,8 @@ async def list_videos(
 
     return {
         "total": total,
+        # Whole chat, as far as known: the disk is only checked for loaded pages
+        "downloaded_count": len(manager.store.downloaded_ids(dialog_id)),
         "items": items,
         # Fewer messages than the limit means we reached the end (count the
         # skipped ones too, or a page with one of them would look like the last)

@@ -10,7 +10,7 @@ from telethon import utils
 from .. import telegram_client as tg
 from ..config import settings
 from ..deps import require_auth
-from ..services import naming
+from ..services import library, naming
 from ..services.downloader import manager
 from ..services.folders import folder_for
 from .videos import VIDEO_FILTER, resolve_entity, video_dict
@@ -39,12 +39,17 @@ async def enqueue(body: EnqueueIn) -> dict:
     videos = [video_dict(m) async for m in tg.client.iter_messages(entity, reverse=True, filter=VIDEO_FILTER)
               if m.file]
     wanted = set(body.msg_ids) if body.msg_ids is not None else None
-    # The history knows what was downloaded even if the file was renamed or moved
-    history = set() if body.redownload else manager.store.downloaded_ids(body.dialog_id)
+    folder = settings.download_dir / folder_for(manager.store, body.dialog_id, title)
+    if not body.redownload:
+        # Already downloaded = in the history (even if renamed or moved) or found on disk.
+        # mark_downloaded also records the ones found on disk.
+        library.mark_downloaded(manager.store, body.dialog_id, title, folder,
+                                [v for v in videos if wanted is None or v["msg_id"] in wanted])
 
     used: set[str] = set()
     items = []
     already = 0
+    found = []  # exact final name already on disk: recorded as skipped, never queued
     for index, v in enumerate(videos, start=1):
         name = naming.base_name(v, body.strategy)
         if body.prefix:
@@ -52,15 +57,27 @@ async def enqueue(body: EnqueueIn) -> dict:
         name = naming.dedupe(name, used)  # runs for every video so numbering matches the preview
         if wanted is not None and v["msg_id"] not in wanted:
             continue
-        if v["msg_id"] in history:
+        if v.get("downloaded"):
+            already += 1
+        elif not body.redownload and _same_size(folder / name, v["size"]):
+            # Catches what the fuzzy search cannot, e.g. a deduped "Name (2).mp4"
+            found.append((body.dialog_id, v["msg_id"], title, name, str(folder / name), v["size"], "skipped"))
             already += 1
         else:
             items.append({"msg_id": v["msg_id"], "name": name, "size": v["size"]})
 
-    folder = settings.download_dir / folder_for(manager.store, body.dialog_id, title)
+    if found:
+        manager.store.record_downloads(found)
     ids = manager.add(body.dialog_id, entity, title, folder, items)
     return {"queued": len(ids), "ignored": len(items) - len(ids), "already_downloaded": already,
             "folder": str(folder)}
+
+
+def _same_size(path, size: int | None) -> bool:
+    try:
+        return size is not None and path.stat().st_size == size
+    except OSError:
+        return False
 
 
 @router.get("")

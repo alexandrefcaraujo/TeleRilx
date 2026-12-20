@@ -137,15 +137,22 @@ class Store:
     def record_download(self, dialog_id: int, msg_id: int, dialog_title: str, file_name: str,
                         path: str, size: int | None, status: str) -> None:
         """Add a finished video; if it was there already, keep the latest path and date."""
+        self.record_downloads([(dialog_id, msg_id, dialog_title, file_name, path, size, status)])
+
+    def record_downloads(self, rows: list[tuple]) -> None:
+        """Same as record_download for many videos, in one transaction.
+
+        rows: (dialog_id, msg_id, dialog_title, file_name, path, size, status)
+        """
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._tx() as con:
-            con.execute(
+            con.executemany(
                 """INSERT INTO downloads VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT (dialog_id, msg_id) DO UPDATE SET
                      dialog_title = excluded.dialog_title, file_name = excluded.file_name,
                      path = excluded.path, size = excluded.size,
                      status = excluded.status, completed_at = excluded.completed_at""",
-                (dialog_id, msg_id, dialog_title, file_name, path, size, status, now),
+                [(*row, now) for row in rows],
             )
 
     def get_download(self, dialog_id: int, msg_id: int) -> dict | None:

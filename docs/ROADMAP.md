@@ -12,6 +12,7 @@
 | 5. Downloads | Background queue, SSE progress, `.part` resume, retries/backoff, `FLOOD_WAIT`, cancel/retry/clear, one folder per chat |
 | 6. Polish (partial) | Persistent queue, `MAX_PARALLEL`, `tools/rename_existing.py`, CI |
 | 7. History | SQLite at `data/telerilx.db` (schema versioned): download history by chat + message id, survives renames and moves; skipped on enqueue unless *redownload*; queue and folder owners moved from JSON files to the database |
+| 8. Downloaded status | `downloaded` per video (history, then the chat's folder on disk; disk finds are recorded), ✓ in the list updated live over SSE, "só não baixados" filter, "X de Y baixados" summary, "Baixar todos" skips them before queueing |
 
 ## Naming rule
 

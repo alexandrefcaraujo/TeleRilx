@@ -155,7 +155,8 @@ $("#dlg-list").addEventListener("click", (ev) => {
 
 // ---------- Videos of a chat ----------
 // Current list state; reset whenever the chat or the order changes
-const vid = { dialogId: null, items: [], nextOffset: null, total: null, selected: new Set() };
+// downloadedCount: whole chat, from the server, then bumped live by finished jobs
+const vid = { dialogId: null, items: [], nextOffset: null, total: null, downloadedCount: 0, selected: new Set() };
 
 function fmtSize(bytes) {
   if (bytes == null) return "—";
@@ -174,7 +175,7 @@ function fmtDuration(sec) {
 }
 
 function openVideos(dialogId, title) {
-  Object.assign(vid, { dialogId, items: [], nextOffset: null, total: null });
+  Object.assign(vid, { dialogId, items: [], nextOffset: null, total: null, downloadedCount: 0 });
   vid.selected.clear();
   $("#vid-title").textContent = title;
   $("#vid-table tbody").innerHTML = "";
@@ -193,6 +194,7 @@ async function loadVideos() {
     const data = await api(`/api/dialogs/${dialogId}/videos?${params}`);
     if (dialogId !== vid.dialogId) return; // user switched chats mid-request
     if (data.total != null) vid.total = data.total;
+    vid.downloadedCount = data.downloaded_count;
     const start = vid.items.length;
     vid.items.push(...data.items);
     vid.nextOffset = data.next_offset;
@@ -208,10 +210,9 @@ async function loadVideos() {
 
 function appendRows(items, start) {
   const html = items.map((v, i) => `
-    <tr data-msg="${v.msg_id}">
+    <tr data-msg="${v.msg_id}" class="${v.downloaded ? "downloaded" : ""}">
       <td><input type="checkbox" ${vid.selected.has(v.msg_id) ? "checked" : ""}></td>
-      <td class="num">${start + i + 1}${v.downloaded
-        ? ` <span class="badge ok" title="Está no histórico, mesmo que o arquivo tenha sido movido">baixado</span>` : ""}</td>
+      <td class="num">${v.downloaded ? DONE_MARK : ""} ${start + i + 1}</td>
       <td class="final"></td>
       <td class="orig">${v.file_name ? esc(v.file_name) : `<span class="muted">(sem nome)</span>`}</td>
       <td class="caption" title="${esc(v.caption)}">${esc(v.caption.split("\n")[0])}</td>
@@ -224,16 +225,23 @@ function appendRows(items, start) {
   if (!vid.items.length) $("#vid-table tbody").innerHTML = `<tr><td colspan="8" class="muted">Nenhum vídeo neste chat.</td></tr>`;
 }
 
+const DONE_MARK = `<span class="ok-mark" title="Já baixado (está no histórico ou na pasta do chat)">✓</span>`;
+
+// Rows the user can see: "só não baixados" hides the downloaded ones
+const isVisible = (v) => !($("#vid-only-new").checked && v.downloaded);
+
 function renderSummary() {
   const loadedSize = vid.items.reduce((s, v) => s + (v.size || 0), 0);
   $("#vid-summary").textContent =
-    `${vid.items.length} de ${vid.total ?? "?"} vídeos carregados · ${fmtSize(loadedSize)}`;
+    `${vid.items.length} de ${vid.total ?? "?"} vídeos carregados · ${fmtSize(loadedSize)} · ` +
+    `${vid.downloadedCount} de ${vid.total ?? "?"} baixados`;
   const selSize = vid.items.filter((v) => vid.selected.has(v.msg_id)).reduce((s, v) => s + (v.size || 0), 0);
   $("#vid-selected").textContent = vid.selected.size
     ? `${vid.selected.size} selecionados · ${fmtSize(selSize)}` : "";
   $("#vid-dl-selected").disabled = vid.selected.size === 0;
   $("#vid-dl-all").textContent = `Baixar todos do canal${vid.total ? ` (${vid.total})` : ""}`;
-  $("#vid-all").checked = vid.items.length > 0 && vid.selected.size === vid.items.length;
+  const visible = vid.items.filter(isVisible);
+  $("#vid-all").checked = visible.length > 0 && visible.every((v) => vid.selected.has(v.msg_id));
 }
 
 // Final-name preview. Mirrors services/naming.py (with_prefix + dedupe);
@@ -284,11 +292,42 @@ $("#vid-table tbody").addEventListener("change", (ev) => {
 });
 
 $("#vid-all").addEventListener("change", (ev) => {
+  // Only the visible rows: with "só não baixados" on, hidden rows stay unselected
   const on = ev.target.checked;
-  vid.items.forEach((v) => (on ? vid.selected.add(v.msg_id) : vid.selected.delete(v.msg_id)));
-  document.querySelectorAll("#vid-table tbody input[type=checkbox]").forEach((c) => (c.checked = on));
+  vid.items.filter(isVisible).forEach((v) => (on ? vid.selected.add(v.msg_id) : vid.selected.delete(v.msg_id)));
+  syncCheckboxes();
   renderSummary();
 });
+
+function syncCheckboxes() {
+  document.querySelectorAll("#vid-table tbody tr[data-msg]").forEach((tr) => {
+    tr.querySelector("input[type=checkbox]").checked = vid.selected.has(Number(tr.dataset.msg));
+  });
+}
+
+$("#vid-only-new").addEventListener("change", (ev) => {
+  $("#vid-table").classList.toggle("only-new", ev.target.checked);
+  // A hidden row must not stay selected, or it would be downloaded without being seen
+  if (ev.target.checked) vid.items.filter((v) => v.downloaded).forEach((v) => vid.selected.delete(v.msg_id));
+  syncCheckboxes();
+  renderSummary();
+});
+
+// Show the ✓ as soon as a queued job of the open chat finishes
+function markDownloaded(msgId) {
+  const v = vid.items.find((x) => x.msg_id === msgId);
+  if (v?.downloaded) return; // already counted
+  if (v) {
+    v.downloaded = true;
+    vid.selected.delete(msgId);
+    const tr = document.querySelector(`#vid-table tbody tr[data-msg="${msgId}"]`);
+    tr.classList.add("downloaded");
+    tr.querySelector("td.num").insertAdjacentHTML("afterbegin", `${DONE_MARK} `);
+    tr.querySelector("input[type=checkbox]").checked = false;
+  }
+  vid.downloadedCount++; // also for rows not loaded yet: the server counts them too
+  renderSummary();
+}
 
 $("#vid-more").addEventListener("click", loadVideos);
 $("#vid-prefix").addEventListener("change", renderFinalNames);
@@ -329,8 +368,25 @@ const STATUS_LABEL = {
   skipped: "já existia", canceled: "cancelado", error: "erro",
 };
 
+// Last status seen for each job. Only a change seen live (queued/downloading ->
+// done/skipped) updates the list: jobs that had finished before the page opened
+// are already in the server's answer.
+const lastStatus = new Map();
+
+function trackFinishedJobs(jobs) {
+  for (const j of jobs) {
+    const before = lastStatus.get(j.id);
+    lastStatus.set(j.id, j.status);
+    const wasActive = before === "queued" || before === "downloading";
+    if (wasActive && (j.status === "done" || j.status === "skipped") && j.dialog_id === vid.dialogId) {
+      markDownloaded(j.msg_id);
+    }
+  }
+}
+
 function renderDownloads(state) {
   const { jobs, summary } = state;
+  trackFinishedJobs(jobs);
   $("#downloads").hidden = jobs.length === 0;
   if (!jobs.length) return;
 
