@@ -16,18 +16,22 @@ from .config import ROOT_DIR
 from .config import settings
 from .routers import auth, dialogs, downloads, status, videos
 from .services.downloader import manager
+from .services.store import Store
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Connect to Telegram on startup and disconnect on shutdown
     await tg.connect()
-    manager.start(settings.max_parallel, settings.session_path.parent / "queue.json")
+    # Creates or migrates the schema (and imports the old queue.json/folders.json)
+    store = Store(settings.db_path)
+    manager.start(settings.max_parallel, store)
     # Restore the saved queue if already logged in; otherwise right after login
     if tg.client.is_connected() and await tg.client.is_user_authorized():
         manager.restore()
     yield
-    await manager.stop()
+    await manager.stop()  # saves the queue one last time, so close the store after it
+    store.close()
     await tg.disconnect()
 
 

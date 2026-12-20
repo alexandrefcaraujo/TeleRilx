@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     def session_path(self) -> Path:
         return ROOT_DIR / "data" / self.session_name
 
+    @property
+    def db_path(self) -> Path:
+        """SQLite database: download history, pending queue, folder owners."""
+        return ROOT_DIR / "data" / "telerilx.db"
+
 
 settings = Settings()
 

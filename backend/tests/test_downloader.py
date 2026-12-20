@@ -7,6 +7,7 @@ from telethon import errors
 from app import telegram_client as tg
 from app.services import downloader
 from app.services.downloader import CHUNK, DownloadManager
+from app.services.store import Store
 
 SIZE = CHUNK * 5 + 1234  # 5 full chunks + a partial one
 
@@ -42,12 +43,12 @@ class FakeClient:
             yield DATA[start:start + request_size]
 
 
-def run(manager, jobs_items, tmp_path, fake, monkeypatch, until=None):
+def run(manager, jobs_items, tmp_path, fake, monkeypatch, until=None, store=None):
     monkeypatch.setattr(tg, "client", fake)
     monkeypatch.setattr(downloader.asyncio, "sleep", _fast_sleep)
 
     async def main():
-        manager.start(2)
+        manager.start(2, store)
         ids = manager.add(-100, object(), "Canal", tmp_path, jobs_items)
         if until:
             await until(manager, ids)
@@ -187,25 +188,51 @@ def test_duplicate_enqueue_ignored(tmp_path, monkeypatch):
     run(m, [item], tmp_path, FakeClient(delay=0.001), monkeypatch, until=add_again)
 
 
+def test_history_records_done_and_skipped(tmp_path, monkeypatch):
+    (tmp_path / "b.mp4").write_bytes(DATA)  # already there: skipped
+    store = Store(tmp_path / "t.db")
+    m = DownloadManager()
+    items = [{"msg_id": 1, "name": "a.mp4", "size": SIZE}, {"msg_id": 2, "name": "b.mp4", "size": SIZE}]
+    run(m, items, tmp_path, FakeClient(), monkeypatch, store=store)
+    a, b = store.get_download(-100, 1), store.get_download(-100, 2)
+    assert (a["status"], a["file_name"], a["path"], a["size"], a["dialog_title"]) == \
+        ("done", "a.mp4", str(tmp_path / "a.mp4"), SIZE, "Canal")
+    assert b["status"] == "skipped"
+    assert store.downloaded_ids(-100) == {1, 2}
+
+
+def test_history_ignores_failed_and_canceled(tmp_path, monkeypatch):
+    store = Store(tmp_path / "t.db")
+    m = DownloadManager()
+    run(m, [{"msg_id": 1, "name": "a.mp4", "size": SIZE}], tmp_path, FakeClient(fail_times=99), monkeypatch,
+        store=store)
+    assert store.get_download(-100, 1) is None
+
+
 def test_queue_persists_and_restores(tmp_path, monkeypatch):
-    """Stop the server midway; the next process reads queue.json and finishes."""
+    """Stop the server midway; the next process reads the queue from the database and finishes."""
     monkeypatch.setattr(downloader.asyncio, "sleep", _fast_sleep)
-    queue_file = tmp_path / "queue.json"
+    db = tmp_path / "t.db"
     items = [{"msg_id": i, "name": f"{i}.mp4", "size": SIZE} for i in (1, 2, 3)]
 
     async def first_run():
         monkeypatch.setattr(tg, "client", FakeClient(delay=0.003))
         m = DownloadManager()
-        m.start(1, queue_file)
+        store = Store(db)
+        m.start(1, store)
         m.restore()  # nothing saved yet
         m.add(-100, object(), "Canal", tmp_path, items)
         while m.jobs[1].downloaded < CHUNK * 2:  # stop in the middle of the first one
             await _real_sleep(0.001)
         await m.stop()
+        store.close()
 
     asyncio.run(first_run())
-    saved = __import__("json").loads(queue_file.read_text(encoding="utf-8"))
+    store = Store(db)
+    saved = store.load_queue()
+    store.close()
     assert [it["msg_id"] for it in saved] == [1, 2, 3]
+    assert {it["status"] for it in saved} == {"queued"}  # "downloading" is saved as queued
     assert (tmp_path / "1.mp4.-100_1.part").exists()
 
     async def second_run():
@@ -218,15 +245,17 @@ def test_queue_persists_and_restores(tmp_path, monkeypatch):
         monkeypatch.setattr(tg, "resolve_entity", fake_resolve)
 
         m = DownloadManager()
-        m.start(2, queue_file)
+        store = Store(db)
+        m.start(2, store)
         assert m.restore() == 3
         await m._queue.join()
         await m.stop()
-        return m, fake
+        return m, fake, store
 
-    m, fake = asyncio.run(second_run())
+    m, fake, store = asyncio.run(second_run())
     assert all(j.status == "done" for j in m.jobs.values())
     assert CHUNK * 2 in fake.offsets  # the 1st one resumed from its .part
-    assert queue_file.read_text(encoding="utf-8").strip() == "[]"
+    assert store.load_queue() == []
+    assert store.downloaded_ids(-100) == {1, 2, 3}
     for i in (1, 2, 3):
         assert (tmp_path / f"{i}.mp4").read_bytes() == DATA

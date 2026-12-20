@@ -10,7 +10,8 @@
 | 3. Videos | `GET /api/dialogs/{id}/videos`, paginated, oldest first, with total count |
 | 4. Naming | `services/naming.py`: caption → file name → `video_<id>`, `001 -` prefix, dedupe, Windows-safe cleanup (emoji, symbols, credits, styled letters) |
 | 5. Downloads | Background queue, SSE progress, `.part` resume, retries/backoff, `FLOOD_WAIT`, cancel/retry/clear, one folder per chat |
-| 6. Polish (partial) | Persistent queue (`data/queue.json`), `MAX_PARALLEL`, `tools/rename_existing.py`, CI |
+| 6. Polish (partial) | Persistent queue, `MAX_PARALLEL`, `tools/rename_existing.py`, CI |
+| 7. History | SQLite at `data/telerilx.db` (schema versioned): download history by chat + message id, survives renames and moves; skipped on enqueue unless *redownload*; queue and folder owners moved from JSON files to the database |
 
 ## Naming rule
 

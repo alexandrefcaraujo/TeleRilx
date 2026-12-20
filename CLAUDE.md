@@ -15,7 +15,7 @@ Repo: https://github.com/alexandrefcaraujo/TeleRilx (public, MIT). Current versi
 ## Security rules (non-negotiable)
 
 - **Never read, print, copy or commit** `.env`, `data/` (Telegram `.session` files and
-  `queue.json`) or `downloads/`. The session file grants full access to his Telegram account.
+  `telerilx.db`) or `downloads/`. The session file grants full access to his Telegram account.
   `.claude/settings.json` denies reads of these paths; do not try to work around it.
 - Need a config value? Ask him, or read `.env.example` / `backend/app/config.py`.
 - Never type or ask for his Telegram login code or 2FA password. He enters them in the web UI.
@@ -51,10 +51,11 @@ CI: `.github/workflows/tests.yml` runs `pytest -q` on every push (Python 3.12).
 
 ```
 backend/app/
-  main.py              FastAPI app; lifespan connects Telethon, starts/stops the download
-                       manager, restores the saved queue if already logged in; serves frontend/
+  main.py              FastAPI app; lifespan connects Telethon, opens the Store, starts/stops
+                       the download manager, restores the saved queue if already logged in;
+                       serves frontend/
   config.py            pydantic-settings from .env (API_ID, API_HASH, SESSION_NAME,
-                       DOWNLOAD_DIR, MAX_PARALLEL)
+                       DOWNLOAD_DIR, MAX_PARALLEL); db_path = data/telerilx.db
   telegram_client.py   single TelegramClient (one per process!) + connect/disconnect +
                        resolve_entity(peer_id) -> LookupError if not found
   deps.py              require_auth dependency (503 if disconnected, 401 if not logged in)
@@ -65,18 +66,26 @@ backend/app/
     dialogs.py         GET /api/dialogs (groups/channels only, 5-min cache, ?q ?folder ?refresh),
                        GET /api/folders (Telegram folders with explicit chat lists)
     videos.py          GET /api/dialogs/{id}/videos (InputMessagesFilterVideo, paginated,
-                       order=asc default, strategy=auto|caption|file, returns total + name)
+                       order=asc default, strategy=auto|caption|file, returns total + name +
+                       downloaded; skips messages without a file)
     downloads.py       POST /api/downloads (enqueue; computes prefix+dedupe over the FULL
-                       oldest-first list), GET /api/downloads, GET /events (SSE every 1 s),
+                       oldest-first list; skips videos in the history unless redownload=true),
+                       GET /api/downloads, GET /events (SSE every 1 s),
                        POST /{id}/cancel, /cancel-all, /retry, /clear
   services/
     naming.py          base_name(), sanitize(), clean_text(), with_prefix(), dedupe()
-    folders.py         FolderRegistry: one folder per chat, "Title (2)" when titles collide;
-                       owners saved to data/folders.json
+    store.py           Store: SQLite (stdlib sqlite3, no ORM) at data/telerilx.db. Tables
+                       downloads (history, PK dialog_id+msg_id), queue, folders. Schema
+                       version in PRAGMA user_version; migrations in Store._migrate, one
+                       transaction each. v1 imports the old queue.json/folders.json and
+                       renames them to *.migrated.
+    folders.py         folder_for(): one folder per chat, "Title (2)" when titles collide
     downloader.py      DownloadManager: asyncio.Queue + N workers, .part files, resume,
-                       retries, FLOOD_WAIT, cancel, persistence to data/queue.json
+                       retries, FLOOD_WAIT, cancel, queue persistence and history via Store
 backend/tools/rename_existing.py
-backend/tests/         conftest.py (fake env), test_naming.py, test_downloader.py (fake client)
+backend/tests/         conftest.py (fake env), test_naming.py, test_downloader.py (fake client),
+                       test_store.py, test_folders.py (+ enqueue), test_videos.py,
+                       test_rename_existing.py; every database test uses a temp file
 frontend/              index.html, app.js, style.css — plain JS, no build step. UI text is
                        Portuguese on purpose (it is his personal tool).
 ```
@@ -106,6 +115,10 @@ frontend/              index.html, app.js, style.css — plain JS, no build step
   A finished file is never overwritten.
 - Cancel keeps the `.part` so a retry resumes.
 - `save()` never writes before `restore()` ran (avoids wiping a saved queue).
+- Only `done` and `skipped` jobs go to the history, once per run. A history write that
+  fails sets `job.error` but never turns a finished job into an error.
+- The Store is used from the event loop only (one connection, `isolation_level=None`,
+  explicit `BEGIN IMMEDIATE` transactions via `_tx()`).
 - Restored jobs have `entity=None` and resolve it lazily via `tg.resolve_entity`.
 
 ## Conventions
@@ -119,4 +132,6 @@ frontend/              index.html, app.js, style.css — plain JS, no build step
 
 - Videos sent as generic documents (`.mkv`/`.avi` without the video attribute) are not listed.
 - Name preview only considers rows already loaded in the table.
+- The download history only knows videos finished after it was added; files
+  downloaded before carry no message id, so they cannot be backfilled.
 - Ideas: date/size filters, file logging, subfolders per forum topic, optional React/Vite UI.

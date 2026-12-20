@@ -5,6 +5,7 @@ from telethon import types
 from .. import telegram_client as tg
 from ..deps import require_auth
 from ..services import naming
+from ..services.downloader import manager
 
 router = APIRouter(prefix="/api", tags=["videos"], dependencies=[Depends(require_auth)])
 
@@ -64,15 +65,19 @@ async def list_videos(
     entity = await resolve_entity(dialog_id)
     reverse = order == "asc"
 
-    items = [
-        video_dict(m)
-        async for m in tg.client.iter_messages(
+    messages = [
+        m async for m in tg.client.iter_messages(
             entity, limit=limit, offset_id=offset_id, reverse=reverse, filter=VIDEO_FILTER
         )
     ]
+    # The video filter can return messages without a file (media Telegram no
+    # longer serves): skip them instead of failing the whole page.
+    items = [video_dict(m) for m in messages if m.file]
     # Suggested final name (no order prefix; that depends on the full list)
+    downloaded = manager.store.downloaded_ids(dialog_id) if manager.store else set()
     for item in items:
         item["name"] = naming.base_name(item, strategy)
+        item["downloaded"] = item["msg_id"] in downloaded  # in the history, wherever the file is now
 
     # Total videos in the chat: asking for 0 messages returns just the count
     total = None
@@ -82,6 +87,7 @@ async def list_videos(
     return {
         "total": total,
         "items": items,
-        # Fewer than the limit means we reached the end
-        "next_offset": items[-1]["msg_id"] if len(items) == limit else None,
+        # Fewer messages than the limit means we reached the end (count the
+        # skipped ones too, or a page with one of them would look like the last)
+        "next_offset": messages[-1].id if len(messages) == limit else None,
     }

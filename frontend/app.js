@@ -210,7 +210,8 @@ function appendRows(items, start) {
   const html = items.map((v, i) => `
     <tr data-msg="${v.msg_id}">
       <td><input type="checkbox" ${vid.selected.has(v.msg_id) ? "checked" : ""}></td>
-      <td class="num">${start + i + 1}</td>
+      <td class="num">${start + i + 1}${v.downloaded
+        ? ` <span class="badge ok" title="Está no histórico, mesmo que o arquivo tenha sido movido">baixado</span>` : ""}</td>
       <td class="final"></td>
       <td class="orig">${v.file_name ? esc(v.file_name) : `<span class="muted">(sem nome)</span>`}</td>
       <td class="caption" title="${esc(v.caption)}">${esc(v.caption.split("\n")[0])}</td>
@@ -299,12 +300,16 @@ async function enqueue(msgIds) {
     strategy: $("#vid-strategy").value,
     prefix: $("#vid-prefix").checked,
     msg_ids: msgIds, // null = all
+    redownload: $("#vid-redownload").checked,
   };
   $("#vid-dl-msg").textContent = "montando a fila (lendo a lista completa do canal)…";
   try {
     const r = await api("/api/downloads", body);
     $("#vid-dl-msg").textContent =
-      `${r.queued} na fila${r.ignored ? `, ${r.ignored} já estavam na fila` : ""} → ${r.folder}`;
+      `${r.queued} na fila` +
+      (r.ignored ? `, ${r.ignored} já estavam na fila` : "") +
+      (r.already_downloaded ? `, ${r.already_downloaded} já baixados (pulados)` : "") +
+      ` → ${r.folder}`;
     vid.selected.clear();
     document.querySelectorAll("#vid-table tbody input[type=checkbox]").forEach((c) => (c.checked = false));
     renderSummary();

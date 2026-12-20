@@ -22,8 +22,9 @@ os nomes. O TeleRilx lê a legenda e os dados de cada vídeo, monta um nome prev
 - **Fila de downloads em segundo plano**: downloads paralelos, progresso ao vivo (SSE), novas tentativas com espera crescente e respeito ao `FLOOD_WAIT` do Telegram.
 - **Retomada**: grava como `.part` e só renomeia quando termina; downloads interrompidos continuam do último bloco e arquivos prontos são pulados e nunca sobrescritos.
 - **Uma pasta por chat**: grupos com o mesmo título ficam em pastas separadas (`Título`, `Título (2)`).
-- **Fila persistente**: os pendentes sobrevivem a um reinício do servidor (`data/queue.json`).
-- **Testado**: 49 testes com pytest, rodando no GitHub Actions a cada push.
+- **Histórico de downloads**: os vídeos concluídos ficam registrados (por chat e mensagem) num banco SQLite local, então o app sabe o que você já tem mesmo que o arquivo seja renomeado ou movido para outra pasta ou HD. Eles são pulados ao enfileirar de novo (a não ser que você marque *baixar de novo*) e aparecem como "baixado" na lista.
+- **Fila persistente**: os pendentes sobrevivem a um reinício do servidor.
+- **Testado**: 64 testes com pytest, rodando no GitHub Actions a cada push.
 
 ## Como rodar
 

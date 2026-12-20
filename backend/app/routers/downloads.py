@@ -12,7 +12,7 @@ from ..config import settings
 from ..deps import require_auth
 from ..services import naming
 from ..services.downloader import manager
-from ..services.folders import registry
+from ..services.folders import folder_for
 from .videos import VIDEO_FILTER, resolve_entity, video_dict
 
 router = APIRouter(prefix="/api/downloads", tags=["downloads"], dependencies=[Depends(require_auth)])
@@ -23,6 +23,7 @@ class EnqueueIn(BaseModel):
     strategy: str = "auto"
     prefix: bool = True
     msg_ids: list[int] | None = None  # None = every video in the chat
+    redownload: bool = False  # True = also queue videos already in the download history
 
 
 @router.post("")
@@ -34,22 +35,32 @@ async def enqueue(body: EnqueueIn) -> dict:
 
     # Walk ALL videos oldest-first: the 001 prefix and duplicate-name handling
     # depend on the position in the full list, same as the preview.
-    videos = [video_dict(m) async for m in tg.client.iter_messages(entity, reverse=True, filter=VIDEO_FILTER)]
+    # Same skip as the video list (messages without a file), so the numbering matches it
+    videos = [video_dict(m) async for m in tg.client.iter_messages(entity, reverse=True, filter=VIDEO_FILTER)
+              if m.file]
     wanted = set(body.msg_ids) if body.msg_ids is not None else None
+    # The history knows what was downloaded even if the file was renamed or moved
+    history = set() if body.redownload else manager.store.downloaded_ids(body.dialog_id)
 
     used: set[str] = set()
     items = []
+    already = 0
     for index, v in enumerate(videos, start=1):
         name = naming.base_name(v, body.strategy)
         if body.prefix:
             name = naming.with_prefix(name, index, len(videos))
         name = naming.dedupe(name, used)  # runs for every video so numbering matches the preview
-        if wanted is None or v["msg_id"] in wanted:
+        if wanted is not None and v["msg_id"] not in wanted:
+            continue
+        if v["msg_id"] in history:
+            already += 1
+        else:
             items.append({"msg_id": v["msg_id"], "name": name, "size": v["size"]})
 
-    folder = settings.download_dir / registry.folder_for(body.dialog_id, title)
+    folder = settings.download_dir / folder_for(manager.store, body.dialog_id, title)
     ids = manager.add(body.dialog_id, entity, title, folder, items)
-    return {"queued": len(ids), "ignored": len(items) - len(ids), "folder": str(folder)}
+    return {"queued": len(ids), "ignored": len(items) - len(ids), "already_downloaded": already,
+            "folder": str(folder)}
 
 
 @router.get("")

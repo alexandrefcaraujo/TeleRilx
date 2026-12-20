@@ -6,13 +6,14 @@
 - If the .part already exists, it resumes where it stopped.
 - If the final file already exists with the right size, it is skipped; with a
   different size it is another video, so the job fails instead of replacing it.
-- The pending queue is saved to data/queue.json every few seconds and
+- The pending queue is saved to the database every few seconds and
   restored when the server starts (or right after login).
+- Finished videos ("done" or "skipped") go to the download history.
 """
 import asyncio
 import itertools
-import json
 import os
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +21,7 @@ from pathlib import Path
 from telethon import errors
 
 from .. import telegram_client as tg
+from .store import Store
 
 # 512 KB chunks: Telegram requires aligned offsets and chunks that do not cross
 # a 1 MB boundary, so offsets that are multiples of 512 KB satisfy both rules.
@@ -70,15 +72,15 @@ class DownloadManager:
         self._ids = itertools.count(1)
         self._cancel: set[int] = set()
         self._workers: list[asyncio.Task] = []
-        self.queue_file: Path | None = None
+        self.store: Store | None = None
         self._restored = False
-        self._last_saved: str | None = None
+        self._last_saved: list[dict] | None = None
 
     # ---------- lifecycle ----------
-    def start(self, workers: int, queue_file: Path | None = None) -> None:
-        self.queue_file = queue_file
+    def start(self, workers: int, store: Store | None = None) -> None:
+        self.store = store
         self._workers = [asyncio.create_task(self._worker()) for _ in range(workers)]
-        if queue_file:
+        if store:
             self._workers.append(asyncio.create_task(self._autosave()))
 
     async def stop(self) -> None:
@@ -90,33 +92,27 @@ class DownloadManager:
     # ---------- persistence ----------
     def save(self) -> None:
         """Save only what is still pending: queued, downloading or failed."""
-        if not self.queue_file or not self._restored:
-            return  # never overwrite the file before restoring what was in it
+        if not self.store or not self._restored:
+            return  # never overwrite the saved queue before restoring it
         pending = [
             {"dialog_id": j.dialog_id, "dialog_title": j.dialog_title, "msg_id": j.msg_id,
              "name": j.name, "path": str(j.path), "size": j.size,
              "status": "error" if j.status == "error" else "queued", "error": j.error}
             for j in self.jobs.values() if j.status in ("queued", "downloading", "error")
         ]
-        data = json.dumps(pending, ensure_ascii=False, indent=1)
-        if data == self._last_saved:
-            return
-        tmp = self.queue_file.with_suffix(".tmp")
-        tmp.write_text(data, encoding="utf-8")
-        os.replace(tmp, self.queue_file)  # atomic swap: never leaves a half-written JSON
-        self._last_saved = data
+        if pending == self._last_saved:
+            return  # nothing changed since the last save
+        self.store.save_queue(pending)  # one transaction: never leaves half a queue
+        self._last_saved = pending
 
     def restore(self) -> int:
         """Reload the saved queue. Runs once (at a logged-in startup or after login)."""
         if self._restored:
             return 0
         self._restored = True
-        if not self.queue_file or not self.queue_file.exists():
+        if not self.store:
             return 0
-        try:
-            saved = json.loads(self.queue_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return 0  # corrupted file: ignore it instead of breaking the app
+        saved = self.store.load_queue()
         active = {str(j.path) for j in self.jobs.values()}
         n = 0
         for it in saved:
@@ -136,8 +132,8 @@ class DownloadManager:
             await asyncio.sleep(3)
             try:
                 self.save()
-            except OSError:
-                pass  # disk full/busy: try again next cycle
+            except (OSError, sqlite3.Error):
+                pass  # disk full, database busy: try again next cycle
 
     # ---------- operations ----------
     def add(self, dialog_id: int, entity, dialog_title: str, folder: Path, items: list[dict]) -> list[int]:
@@ -200,6 +196,7 @@ class DownloadManager:
             try:
                 if job.status == "queued":
                     await self._run(job)
+                    self._record(job)  # only once per run: a repeated queue entry skips this block
             except _Canceled:
                 job.status = "canceled"
             except Exception as exc:  # any final failure becomes an error status
@@ -208,6 +205,17 @@ class DownloadManager:
                 job.speed = 0.0
                 self._cancel.discard(job.id)
                 self._queue.task_done()
+
+    def _record(self, job: Job) -> None:
+        """Add a finished job to the download history."""
+        if not self.store or job.status not in ("done", "skipped"):
+            return
+        try:
+            self.store.record_download(job.dialog_id, job.msg_id, job.dialog_title, job.name,
+                                       str(job.path), job.size, job.status)
+        except sqlite3.Error as exc:
+            # The file itself is fine: say so without turning the job into an error
+            job.error = f"não foi salvo no histórico ({type(exc).__name__})"
 
     async def _run(self, job: Job) -> None:
         final = job.path

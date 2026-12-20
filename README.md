@@ -29,15 +29,16 @@ in the background.
 - **Background download queue**: parallel workers, live progress over Server-Sent Events, retries with backoff, Telegram `FLOOD_WAIT` handling.
 - **Resumable**: files are written as `.part` and renamed only when complete; interrupted downloads continue from the last chunk, finished files are skipped and never overwritten.
 - **One folder per chat**: chats with the same title get separate folders (`Title`, `Title (2)`).
-- **Persistent queue**: pending jobs survive a server restart (`data/queue.json`).
-- **Tested**: 49 pytest tests, including a fake Telegram client for the downloader. CI runs them on every push.
+- **Download history**: finished videos are recorded by chat and message id in a local SQLite database, so the app knows what you already have even after you rename or move the file to another folder or drive. They are skipped when you enqueue again (unless you tick *baixar de novo*) and marked in the video list.
+- **Persistent queue**: pending jobs survive a server restart.
+- **Tested**: 64 pytest tests, including a fake Telegram client for the downloader. CI runs them on every push.
 
 ## Architecture
 
 ```
 Browser (frontend/)  ──HTTP/SSE──▶  FastAPI (backend/app)  ──MTProto──▶  Telegram
                                         │
-                                        ├── data/        session + queue.json + folders.json (never committed)
+                                        ├── data/        session + telerilx.db (history, queue) — never committed
                                         └── downloads/<channel>/<files>
 ```
 
@@ -58,7 +59,9 @@ TeleRilx/
 │   │   ├── routers/             # status, auth, dialogs, videos, downloads
 │   │   └── services/
 │   │       ├── naming.py        # naming + filename cleanup rules
-│   │       └── downloader.py    # queue, resume, retries, persistence
+│   │       ├── store.py         # SQLite: history, queue, folder owners
+│   │       ├── folders.py       # one folder per chat
+│   │       └── downloader.py    # queue, resume, retries
 │   ├── tools/rename_existing.py # apply the current naming rule to downloaded files
 │   └── tests/
 ├── frontend/                    # index.html, app.js, style.css
