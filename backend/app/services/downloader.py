@@ -49,6 +49,7 @@ class Job:
     status: str = "queued"  # queued | downloading | done | skipped | canceled | error
     error: str | None = None
     speed: float = 0.0  # bytes/s
+    kind: str = "video"  # video | document (kept in the history)
 
     @property
     def part_path(self) -> Path:
@@ -60,7 +61,7 @@ class Job:
         return {
             "id": self.id, "dialog_id": self.dialog_id, "dialog_title": self.dialog_title, "msg_id": self.msg_id,
             "name": self.name, "path": str(self.path), "size": self.size,
-            "downloaded": self.downloaded, "status": self.status,
+            "downloaded": self.downloaded, "status": self.status, "kind": self.kind,
             "error": self.error, "speed": round(self.speed),
         }
 
@@ -97,7 +98,7 @@ class DownloadManager:
         pending = [
             {"dialog_id": j.dialog_id, "dialog_title": j.dialog_title, "msg_id": j.msg_id,
              "name": j.name, "path": str(j.path), "size": j.size,
-             "status": "error" if j.status == "error" else "queued", "error": j.error}
+             "status": "error" if j.status == "error" else "queued", "error": j.error, "kind": j.kind}
             for j in self.jobs.values() if j.status in ("queued", "downloading", "error")
         ]
         if pending == self._last_saved:
@@ -120,7 +121,8 @@ class DownloadManager:
                 continue
             job = Job(next(self._ids), it["dialog_id"], it["dialog_title"], it["msg_id"],
                       it["name"], Path(it["path"]), it["size"],
-                      status=it.get("status", "queued"), error=it.get("error"))
+                      status=it.get("status", "queued"), error=it.get("error"),
+                      kind=it.get("kind") or "video")
             self.jobs[job.id] = job
             if job.status == "queued":
                 self._queue.put_nowait(job)
@@ -137,14 +139,15 @@ class DownloadManager:
 
     # ---------- operations ----------
     def add(self, dialog_id: int, entity, dialog_title: str, folder: Path, items: list[dict]) -> list[int]:
-        """items: [{msg_id, name, size}]. Skips what is already queued/downloading."""
+        """items: [{msg_id, name, size, kind?}]. Skips what is already queued/downloading."""
         active = {str(j.path) for j in self.jobs.values() if j.status in ("queued", "downloading")}
         new_ids = []
         for it in items:
             path = folder / it["name"]
             if str(path) in active:
                 continue
-            job = Job(next(self._ids), dialog_id, dialog_title, it["msg_id"], it["name"], path, it["size"], entity)
+            job = Job(next(self._ids), dialog_id, dialog_title, it["msg_id"], it["name"], path, it["size"], entity,
+                      kind=it.get("kind", "video"))
             self.jobs[job.id] = job
             self._queue.put_nowait(job)
             new_ids.append(job.id)
@@ -212,7 +215,7 @@ class DownloadManager:
             return
         try:
             self.store.record_download(job.dialog_id, job.msg_id, job.dialog_title, job.name,
-                                       str(job.path), job.size, job.status)
+                                       str(job.path), job.size, job.status, job.kind)
         except sqlite3.Error as exc:
             # The file itself is fine: say so without turning the job into an error
             job.error = f"não foi salvo no histórico ({type(exc).__name__})"

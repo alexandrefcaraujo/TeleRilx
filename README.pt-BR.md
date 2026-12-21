@@ -17,6 +17,7 @@ os nomes. O TeleRilx lê a legenda e os dados de cada vídeo, monta um nome prev
 - **Login com a sua conta** (telefone → código → 2FA) pela API oficial MTProto ([Telethon](https://github.com/LonamiWebs/Telethon)). A sessão fica só no seu computador.
 - **Lista de grupos e canais**, com busca e filtro pelas suas pastas do Telegram.
 - **Vídeos de cada chat**: nome original, legenda, duração, tamanho e data, paginados, do mais antigo para o mais novo.
+- **Documentos e materiais de apoio**: um seletor mostra *Vídeos*, *Documentos* (PDF, ZIP, RAR, PPTX, DOCX, XLSX…) ou os dois. Cada documento recebe o número do vídeo anterior (`003 - Aula 3.mp4`, `003.1 - Slides.pdf`; `000.1` antes do primeiro vídeo), então o material fica ao lado da aula e a numeração dos vídeos não muda. Vídeos enviados como arquivo genérico (`.mkv`/`.avi` sem o atributo de vídeo) aparecem como documentos, marcados *vídeo (arquivo)*. A extensão vem do nome original ou do tipo do arquivo. Abrir um chat lê só a página visível; a numeração exata é calculada na hora de baixar.
 - **Regra de nomes** com prévia: legenda → nome original → `video_<id>`, prefixo `001 -` e tratamento de nomes repetidos.
 - **Limpeza de nomes**: remove emojis (inclusive compostos, bandeiras e 1️⃣), símbolos e créditos, converte letras estilizadas (𝐀𝐮𝐥𝐚) e garante nomes válidos no Windows. Mantém acentos.
 - **Fila de downloads em segundo plano**: downloads paralelos, progresso ao vivo (SSE), novas tentativas com espera crescente e respeito ao `FLOOD_WAIT` do Telegram.
@@ -25,7 +26,7 @@ os nomes. O TeleRilx lê a legenda e os dados de cada vídeo, monta um nome prev
 - **Histórico de downloads**: os vídeos concluídos ficam registrados (por chat e mensagem) num banco SQLite local, então o app sabe o que você já tem mesmo que o arquivo seja renomeado ou movido para outra pasta ou HD. Vídeos baixados antes do histórico existir são reconhecidos no disco (mesmo nome em qualquer regra, com ou sem o prefixo `001 -`, e exatamente o mesmo tamanho) e entram nele.
 - **O que já foi baixado, na hora**: um ✓ em cada vídeo baixado, que aparece sozinho quando um download da fila termina; filtro "só não baixados"; "120 de 280 baixados" no resumo. "Baixar todos" pula os já baixados sem nem colocá-los na fila (a não ser que você marque *baixar de novo*).
 - **Fila persistente**: os pendentes sobrevivem a um reinício do servidor.
-- **Testado**: 82 testes com pytest, rodando no GitHub Actions a cada push.
+- **Testado**: 133 testes com pytest, rodando no GitHub Actions a cada push.
 
 ## Como rodar
 

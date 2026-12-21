@@ -1,7 +1,8 @@
 """Naming rule tests. Run from backend/:  pytest -q"""
 import pytest
 
-from app.services.naming import base_name, dedupe, from_file_name, sanitize, split_ext, with_prefix
+from app.services.naming import (base_name, dedupe, from_file_name, mime_ext, order_prefixes, sanitize,
+                                 split_ext, with_prefix)
 
 
 def v(caption="", file_name=None, mime="video/mp4", msg_id=7):
@@ -61,9 +62,88 @@ def test_from_file_name_both_separators():
     assert from_file_name("a/b\\c.mp4") == "c.mp4"
 
 
-def test_prefix_width_follows_total():
-    assert with_prefix("x.mp4", 7, 280) == "007 - x.mp4"
-    assert with_prefix("x.mp4", 7, 9) == "07 - x.mp4"
+def test_prefix_width_follows_video_count():
+    many = [(i, "video") for i in range(1, 281)]
+    assert order_prefixes(many)[7] == "007"
+    assert order_prefixes(many[:9])[7] == "07"
+    assert with_prefix("x.mp4", "007") == "007 - x.mp4"
+
+
+def test_documents_take_the_previous_video_number():
+    items = [(1, "document"), (2, "video"), (3, "document"), (4, "document"), (5, "video"), (6, "video"),
+             (7, "document")]
+    assert order_prefixes(items) == {1: "00.1", 2: "01", 3: "01.1", 4: "01.2", 5: "02", 6: "03", 7: "03.1"}
+
+
+def test_video_numbers_do_not_depend_on_documents():
+    videos = [(2, "video"), (5, "video")]
+    mixed = [(1, "document"), (2, "video"), (3, "document"), (5, "video")]
+    assert {k: order_prefixes(mixed)[k] for k in (2, 5)} == order_prefixes(videos)
+
+
+# ---------- documents ----------
+def doc(caption="", file_name=None, mime="application/pdf", msg_id=7):
+    return {**v(caption, file_name, mime, msg_id), "kind": "document"}
+
+
+@pytest.mark.parametrize("mime, ext", [
+    ("application/pdf", ".pdf"),
+    ("application/zip", ".zip"),
+    ("application/x-rar-compressed", ".rar"),
+    ("application/vnd.rar", ".rar"),
+    ("application/x-7z-compressed", ".7z"),
+    ("application/vnd.openxmlformats-officedocument.presentationml.presentation", ".pptx"),
+    ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"),
+    ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"),
+    ("audio/mpeg", ".mp3"),
+    ("text/plain", ".txt"),
+    ("video/x-matroska", ".mkv"),
+])
+def test_mime_ext(mime, ext):
+    assert mime_ext(mime) == ext
+
+
+def test_mime_ext_unknown():
+    assert mime_ext(None) is None
+    assert mime_ext("application/x-nothing-like-this") is None
+
+
+@pytest.mark.parametrize("d, expected", [
+    (doc("Apostila da aula 3 📚 - By @canal"), "Apostila da aula 3.pdf"),          # caption + mime
+    (doc("", "Slides_Aula_01.PPTX", "application/octet-stream"), "Slides Aula 01.pptx"),  # original ext
+    (doc("", r"C:\curso\Projeto Final.dwg", "application/octet-stream"), "Projeto Final.dwg"),  # any ext
+    (doc("Material #extra", "lista.zip", "application/zip"), "Material.zip"),        # caption, ext from file
+    (doc("", None, "application/x-rar-compressed", msg_id=12), "documento_12.rar"),
+    (doc("", None, "application/x-unknown", msg_id=12), "documento_12.bin"),
+    (doc("Versão 1.5", None, "application/pdf"), "Versão 1.5.pdf"),              # "1.5" is not an ext
+])
+def test_document_names(d, expected):
+    assert base_name(d) == expected
+
+
+def test_video_names_unchanged_by_document_rules():
+    # A video's original name keeps the old rule: only known extensions split off
+    assert base_name(v("", "aula.final", mime="video/mp4")) == "aula.final.mp4"
+    assert base_name(v("Aula 1", None, mime="video/x-flv")) == "Aula 1.mp4"
+
+
+def test_split_ext_documents():
+    assert split_ext("Apostila.PDF") == ("Apostila", ".pdf")
+    assert split_ext("Projeto.dwg") == ("Projeto.dwg", "")
+    assert split_ext("Projeto.dwg", any_ext=True) == ("Projeto", ".dwg")
+    assert split_ext("Aula 1.5", any_ext=True) == ("Aula 1.5", "")
+
+
+def test_dedupe_keeps_document_extension():
+    used = set()
+    dedupe("Apostila.pdf", used)
+    assert dedupe("Apostila.pdf", used) == "Apostila (2).pdf"
+
+
+def test_dedupe_keeps_unknown_extension():
+    used = set()
+    dedupe("Curso.torrent", used)
+    assert dedupe("Curso.torrent", used) == "Curso (2).torrent"
 
 
 def test_dedupe_case_insensitive():

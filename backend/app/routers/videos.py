@@ -1,18 +1,15 @@
-"""Paginated list of the videos in a group/channel."""
+"""Paginated list of the videos and documents in a group/channel."""
 from fastapi import APIRouter, Depends, HTTPException
 from telethon import types, utils
 
 from .. import telegram_client as tg
 from ..deps import require_auth
 from ..config import settings
-from ..services import library, naming
+from ..services import library, media, naming
 from ..services.downloader import manager
 from ..services.folders import peek_folder
 
 router = APIRouter(prefix="/api", tags=["videos"], dependencies=[Depends(require_auth)])
-
-VIDEO_FILTER = types.InputMessagesFilterVideo()
-
 
 async def resolve_entity(dialog_id: int):
     """Route-friendly version: turns "not found" into HTTP 404."""
@@ -33,15 +30,19 @@ def original_file_name(msg) -> str | None:
     return None
 
 
-def video_dict(msg) -> dict:
+def video_dict(msg, kind: str = "video") -> dict:
+    """What the list and the downloader need from a message (video or document)."""
     f = msg.file  # Telethon shortcut with size, duration, mime_type etc.
     return {
         "msg_id": msg.id,
+        "kind": kind,
+        # A video sent as a generic file (.mkv/.avi): listed and numbered as a document
+        "video_file": kind == "document" and media.is_video_file(msg),
         "date": msg.date.isoformat(),
         "file_name": original_file_name(msg),
         "caption": msg.message or "",
         "size": f.size,
-        "duration": f.duration,  # seconds (may be None)
+        "duration": f.duration if kind == "video" else None,  # seconds; documents have none
         "width": f.width,
         "height": f.height,
         "mime": f.mime_type,
@@ -52,30 +53,33 @@ def video_dict(msg) -> dict:
 
 @router.get("/dialogs/{dialog_id}/videos")
 async def list_videos(
-    dialog_id: int, offset_id: int = 0, limit: int = 100, order: str = "asc", strategy: str = "auto"
+    dialog_id: int, offset_id: int = 0, limit: int = 100, order: str = "asc", strategy: str = "auto",
+    kind: str = "video",
 ) -> dict:
-    """Videos in the chat.
+    """Videos and/or documents in the chat.
 
+    kind=video | document | all (see services/media.py)
     order=asc  -> oldest first (usually the lesson order)
     order=desc -> newest first
     Pagination: pass the previous response's next_offset as offset_id.
     strategy: naming rule (auto | caption | file), see services/naming.py
+
+    Only the page is read, never the whole chat: totals come from Telegram's
+    counts. The order prefixes ("003", "003.1") are therefore not computed
+    here: the frontend previews them from the loaded rows, and the enqueue
+    route computes the exact ones.
     """
     if strategy not in naming.STRATEGIES:
         raise HTTPException(400, f"strategy deve ser um de {naming.STRATEGIES}")
+    if kind not in media.KINDS:
+        raise HTTPException(400, f"kind deve ser um de {media.KINDS}")
     limit = max(1, min(limit, 200))
     entity = await resolve_entity(dialog_id)
-    reverse = order == "asc"
 
-    messages = [
-        m async for m in tg.client.iter_messages(
-            entity, limit=limit, offset_id=offset_id, reverse=reverse, filter=VIDEO_FILTER
-        )
-    ]
-    # The video filter can return messages without a file (media Telegram no
-    # longer serves): skip them instead of failing the whole page.
-    items = [video_dict(m) for m in messages if m.file]
-    # Suggested final name (no order prefix; that depends on the full list)
+    messages, next_offset = await media.page(tg.client, entity, kind, order == "asc", offset_id, limit)
+    counts = await media.counts(tg.client, entity)
+
+    items = [video_dict(m, k) for m, k in messages]
     for item in items:
         item["name"] = naming.base_name(item, strategy)
 
@@ -84,17 +88,12 @@ async def list_videos(
     folder = settings.download_dir / peek_folder(manager.store, dialog_id, title)
     library.mark_downloaded(manager.store, dialog_id, title, folder, items)
 
-    # Total videos in the chat: asking for 0 messages returns just the count
-    total = None
-    if offset_id == 0:
-        total = (await tg.client.get_messages(entity, limit=0, filter=VIDEO_FILTER)).total
-
     return {
-        "total": total,
-        # Whole chat, as far as known: the disk is only checked for loaded pages
-        "downloaded_count": len(manager.store.downloaded_ids(dialog_id)),
+        "total": counts["video"] + counts["document"] if kind == "all" else counts[kind],
+        # The preview numbers videos 001.. with as many digits as this count needs
+        "video_total": counts["video"],
+        # Whole chat, chosen kind only, as far as known: the disk is only checked for loaded pages
+        "downloaded_count": manager.store.downloaded_count(dialog_id, kind),
         "items": items,
-        # Fewer messages than the limit means we reached the end (count the
-        # skipped ones too, or a page with one of them would look like the last)
-        "next_offset": messages[-1].id if len(messages) == limit else None,
+        "next_offset": next_offset,
     }

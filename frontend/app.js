@@ -156,7 +156,8 @@ $("#dlg-list").addEventListener("click", (ev) => {
 // ---------- Videos of a chat ----------
 // Current list state; reset whenever the chat or the order changes
 // downloadedCount: whole chat, from the server, then bumped live by finished jobs
-const vid = { dialogId: null, items: [], nextOffset: null, total: null, downloadedCount: 0, selected: new Set() };
+const vid = { dialogId: null, items: [], nextOffset: null, total: null, videoTotal: 0, downloadedCount: 0,
+  selected: new Set() };
 
 function fmtSize(bytes) {
   if (bytes == null) return "—";
@@ -175,7 +176,7 @@ function fmtDuration(sec) {
 }
 
 function openVideos(dialogId, title) {
-  Object.assign(vid, { dialogId, items: [], nextOffset: null, total: null, downloadedCount: 0 });
+  Object.assign(vid, { dialogId, items: [], nextOffset: null, total: null, videoTotal: 0, downloadedCount: 0 });
   vid.selected.clear();
   $("#vid-title").textContent = title;
   $("#vid-table tbody").innerHTML = "";
@@ -186,7 +187,9 @@ function openVideos(dialogId, title) {
 
 async function loadVideos() {
   const dialogId = vid.dialogId;
-  const params = new URLSearchParams({ order: $("#vid-order").value, strategy: $("#vid-strategy").value, limit: 100 });
+  const params = new URLSearchParams({
+    kind: $("#vid-kind").value, order: $("#vid-order").value, strategy: $("#vid-strategy").value, limit: 100,
+  });
   if (vid.nextOffset) params.set("offset_id", vid.nextOffset);
   $("#vid-more").disabled = true;
   $("#vid-summary").textContent = "carregando…";
@@ -194,6 +197,7 @@ async function loadVideos() {
     const data = await api(`/api/dialogs/${dialogId}/videos?${params}`);
     if (dialogId !== vid.dialogId) return; // user switched chats mid-request
     if (data.total != null) vid.total = data.total;
+    vid.videoTotal = data.video_total ?? 0;
     vid.downloadedCount = data.downloaded_count;
     const start = vid.items.length;
     vid.items.push(...data.items);
@@ -213,16 +217,17 @@ function appendRows(items, start) {
     <tr data-msg="${v.msg_id}" class="${v.downloaded ? "downloaded" : ""}">
       <td><input type="checkbox" ${vid.selected.has(v.msg_id) ? "checked" : ""}></td>
       <td class="num">${v.downloaded ? DONE_MARK : ""} ${start + i + 1}</td>
+      <td class="kind">${v.kind === "video" ? "vídeo" : v.video_file ? "vídeo (arquivo)" : "documento"}</td>
       <td class="final"></td>
       <td class="orig">${v.file_name ? esc(v.file_name) : `<span class="muted">(sem nome)</span>`}</td>
       <td class="caption" title="${esc(v.caption)}">${esc(v.caption.split("\n")[0])}</td>
-      <td class="num">${fmtDuration(v.duration)}</td>
+      <td class="num">${v.kind === "document" ? "" : fmtDuration(v.duration)}</td>
       <td class="num">${fmtSize(v.size)}</td>
       <td class="num">${new Date(v.date).toLocaleDateString("pt-BR")}</td>
     </tr>`).join("");
   $("#vid-table tbody").insertAdjacentHTML("beforeend", html);
   renderFinalNames();
-  if (!vid.items.length) $("#vid-table tbody").innerHTML = `<tr><td colspan="8" class="muted">Nenhum vídeo neste chat.</td></tr>`;
+  if (!vid.items.length) $("#vid-table tbody").innerHTML = `<tr><td colspan="9" class="muted">Nada deste tipo neste chat.</td></tr>`;
 }
 
 const DONE_MARK = `<span class="ok-mark" title="Já baixado (está no histórico ou na pasta do chat)">✓</span>`;
@@ -233,7 +238,7 @@ const isVisible = (v) => !($("#vid-only-new").checked && v.downloaded);
 function renderSummary() {
   const loadedSize = vid.items.reduce((s, v) => s + (v.size || 0), 0);
   $("#vid-summary").textContent =
-    `${vid.items.length} de ${vid.total ?? "?"} vídeos carregados · ${fmtSize(loadedSize)} · ` +
+    `${vid.items.length} de ${vid.total ?? "?"} carregados · ${fmtSize(loadedSize)} · ` +
     `${vid.downloadedCount} de ${vid.total ?? "?"} baixados`;
   const selSize = vid.items.filter((v) => vid.selected.has(v.msg_id)).reduce((s, v) => s + (v.size || 0), 0);
   $("#vid-selected").textContent = vid.selected.size
@@ -246,24 +251,48 @@ function renderSummary() {
 
 // Final-name preview. Mirrors services/naming.py (with_prefix + dedupe);
 // the backend recomputes at download time, this is display only.
+// Final names always end in an extension, so any ".abc" counts (like
+// split_ext(name, any_ext=True) in naming.py).
 function splitExt(name) {
-  const m = name.match(/(\.[A-Za-z0-9]{2,4})$/);
-  const exts = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".wmv", ".flv", ".ts", ".3gp"];
-  return m && exts.includes(m[1].toLowerCase()) ? [name.slice(0, m.index), m[1].toLowerCase()] : [name, ""];
+  const m = name.match(/(\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*)$/);
+  return m && m[1].length <= 9 ? [name.slice(0, m.index), m[1].toLowerCase()] : [name, ""];
+}
+
+// Order prefix preview (services/naming.py order_prefixes) from the loaded rows
+// only, since the list never reads the whole chat: videos 001, 002...; each
+// document takes the number of the video before it, 003.1, 003.2.
+// - Oldest first: the loaded rows start at the chat's beginning, so it is exact.
+// - Newest first: videos count down from the total; a document gets a number
+//   only if its lesson (an older video) is loaded too.
+// - "Documentos" alone: the videos are not loaded, so no prefix.
+// The download recomputes the exact numbers over the whole chat.
+function previewPrefixes() {
+  const out = new Map();
+  if ($("#vid-kind").value === "document") return out;
+  const rows = [...vid.items].sort((a, b) => a.msg_id - b.msg_id);
+  const width = Math.max(2, String(vid.videoTotal).length);
+  const fromStart = $("#vid-order").value === "asc" || !vid.nextOffset; // nothing older is missing
+  const loadedVideos = rows.filter((v) => v.kind === "video").length;
+  let video = fromStart ? 0 : vid.videoTotal - loadedVideos;
+  let doc = 0, known = fromStart; // known: the video before this row is loaded (or there is none)
+  for (const v of rows) {
+    if (v.kind === "video") {
+      video += 1; doc = 0; known = true;
+      out.set(v.msg_id, String(video).padStart(width, "0"));
+    } else if (known) {
+      doc += 1;
+      out.set(v.msg_id, `${String(video).padStart(width, "0")}.${doc}`);
+    }
+  }
+  return out;
 }
 
 function finalNames() {
-  // The prefix uses the oldest-first position, so numbering survives an order flip
-  const total = vid.total ?? vid.items.length;
-  const width = Math.max(2, String(total).length);
-  const asc = $("#vid-order").value === "asc";
   const used = new Set();
-  return vid.items.map((v, i) => {
+  const prefixes = $("#vid-prefix").checked ? previewPrefixes() : new Map();
+  return vid.items.map((v) => {
     let name = v.name;
-    if ($("#vid-prefix").checked) {
-      const index = asc ? i + 1 : total - i;
-      name = `${String(index).padStart(width, "0")} - ${name}`;
-    }
+    if (prefixes.has(v.msg_id)) name = `${prefixes.get(v.msg_id)} - ${name}`;
     const [stem, ext] = splitExt(name);
     let candidate = name, n = 2;
     while (used.has(candidate.toLowerCase())) candidate = `${stem} (${n++})${ext}`;
@@ -340,6 +369,7 @@ async function enqueue(msgIds) {
     prefix: $("#vid-prefix").checked,
     msg_ids: msgIds, // null = all
     redownload: $("#vid-redownload").checked,
+    kind: $("#vid-kind").value,
   };
   $("#vid-dl-msg").textContent = "montando a fila (lendo a lista completa do canal)…";
   try {
@@ -360,7 +390,8 @@ async function enqueue(msgIds) {
 $("#vid-dl-selected").addEventListener("click", () => enqueue([...vid.selected]));
 $("#vid-dl-all").addEventListener("click", () => {
   const n = vid.total ?? "todos os";
-  if (confirm(`Baixar ${n} vídeos de "${$("#vid-title").textContent}"?`)) enqueue(null);
+  const what = { video: "vídeos", document: "documentos", all: "arquivos" }[$("#vid-kind").value];
+  if (confirm(`Baixar ${n} ${what} de "${$("#vid-title").textContent}"?`)) enqueue(null);
 });
 
 const STATUS_LABEL = {
@@ -443,5 +474,6 @@ $("#dl-cancel-all").addEventListener("click", () => {
 });
 $("#vid-strategy").addEventListener("change", () => vid.dialogId && openVideos(vid.dialogId, $("#vid-title").textContent));
 $("#vid-order").addEventListener("change", () => vid.dialogId && openVideos(vid.dialogId, $("#vid-title").textContent));
+$("#vid-kind").addEventListener("change", () => vid.dialogId && openVideos(vid.dialogId, $("#vid-title").textContent));
 
 loadStatus();

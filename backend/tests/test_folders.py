@@ -8,6 +8,7 @@ from app.config import settings
 from app.routers import downloads
 from app.services.folders import folder_for, peek_folder
 from app.services.store import Store
+from tests.fakes import FakeClient, msg
 
 
 @pytest.fixture
@@ -59,22 +60,18 @@ def fake_chats(store, monkeypatch):
     async def fake_resolve(dialog_id):
         return object()
 
-    async def fake_messages(entity, **kwargs):
-        for msg_id in (1, 2):
-            yield SimpleNamespace(id=msg_id, file=object())
-
     manager = downloads.manager.__class__()
     manager.store = store
     monkeypatch.setattr(downloads, "manager", manager)
     monkeypatch.setattr(downloads, "resolve_entity", fake_resolve)
-    monkeypatch.setattr(downloads.tg, "client", SimpleNamespace(iter_messages=fake_messages))
+    monkeypatch.setattr(downloads.tg, "client", FakeClient([msg(1, caption="Aula 1"), msg(2, caption="Aula 2")]))
     monkeypatch.setattr(downloads.utils, "get_display_name", lambda entity: "Curso")
-    monkeypatch.setattr(downloads, "video_dict", lambda m: {"msg_id": m.id, "caption": f"Aula {m.id}", "size": 10})
     return manager
 
 
 def enqueue(**kw):
-    return asyncio.run(downloads.enqueue(downloads.EnqueueIn(prefix=False, **kw)))
+    kw.setdefault("prefix", False)
+    return asyncio.run(downloads.enqueue(downloads.EnqueueIn(**kw)))
 
 
 def test_enqueue_separates_chats_with_the_same_title(fake_chats):
@@ -109,12 +106,36 @@ def test_enqueue_skips_videos_on_disk(fake_chats, store, tmp_path, monkeypatch):
 def test_enqueue_skips_exact_deduped_name(fake_chats, store, tmp_path, monkeypatch):
     """Two videos named "Aula": the second is "Aula (2).mp4", which only the exact check finds."""
     monkeypatch.setattr(downloads.settings, "download_dir", tmp_path)
-    monkeypatch.setattr(downloads, "video_dict", lambda m: {"msg_id": m.id, "caption": "Aula", "size": 10})
+    monkeypatch.setattr(downloads.tg, "client", FakeClient([msg(1, caption="Aula"), msg(2, caption="Aula")]))
     (tmp_path / "Curso").mkdir()
     (tmp_path / "Curso" / "Aula (2).mp4").write_bytes(b"0" * 10)
     r = enqueue(dialog_id=-1, msg_ids=[2])
     assert (r["queued"], r["already_downloaded"]) == (0, 1)
     assert store.downloaded_ids(-1) == {2}
+
+
+def test_enqueue_documents_numbered_after_their_lesson(fake_chats, store, monkeypatch):
+    chat = [msg(1, "doc", name="Cronograma.pdf"), msg(2, caption="Aula 1"),
+            msg(3, "doc", name="Slides.pptx", mime="application/octet-stream"),
+            msg(4, "doc", name="Aula 2.mkv", mime="application/octet-stream"), msg(5, caption="Aula 3")]
+    monkeypatch.setattr(downloads.tg, "client", FakeClient(chat))
+    enqueue(dialog_id=-1, kind="all", prefix=True)
+    # The .mkv sent as a generic file counts as material of lesson 1
+    assert [(j.name, j.kind) for j in fake_chats.jobs.values()] == [
+        ("00.1 - Cronograma.pdf", "document"), ("01 - Aula 1.mp4", "video"), ("01.1 - Slides.pptx", "document"),
+        ("01.2 - Aula 2.mkv", "document"), ("02 - Aula 3.mp4", "video")]
+    # Only documents: same numbers, so the material still lands next to its lesson
+    fake_chats.jobs.clear()
+    enqueue(dialog_id=-2, kind="document", prefix=True)
+    assert [j.name for j in fake_chats.jobs.values()] == [
+        "00.1 - Cronograma.pdf", "01.1 - Slides.pptx", "01.2 - Aula 2.mkv"]
+    # Only videos: the same numbers as before documents existed, read from the video filter alone
+    fake_chats.jobs.clear()
+    fake_chats_client = downloads.tg.client
+    fake_chats_client.calls.clear()
+    enqueue(dialog_id=-3, kind="video", prefix=True)
+    assert [j.name for j in fake_chats.jobs.values()] == ["01 - Aula 1.mp4", "02 - Aula 3.mp4"]
+    assert fake_chats_client.calls == ["InputMessagesFilterVideo"]
 
 
 def test_enqueue_redownload_ignores_the_history(fake_chats, store):

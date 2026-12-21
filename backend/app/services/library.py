@@ -19,7 +19,7 @@ from pathlib import Path
 from . import naming
 from .store import Store
 
-_PREFIX = re.compile(r"^\d+ - ")  # the order prefix added by naming.with_prefix
+_PREFIX = re.compile(r"^\d+(?:\.\d+)? - ")  # the order prefix added by naming.with_prefix
 
 
 def disk_index(folder: Path) -> dict[str, dict[int, str]]:
@@ -71,6 +71,7 @@ def mark_downloaded(store: Store, dialog_id: int, dialog_title: str, folder: Pat
         name = find_on_disk(index, v)
         v["downloaded"] = name is not None
         if name:
-            found.append((dialog_id, v["msg_id"], dialog_title, name, str(folder / name), v["size"], "skipped"))
+            found.append((dialog_id, v["msg_id"], dialog_title, name, str(folder / name), v["size"], "skipped",
+                          v.get("kind", "video")))
     if found:
         store.record_downloads(found)

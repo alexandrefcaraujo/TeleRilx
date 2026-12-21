@@ -214,6 +214,7 @@ def test_queue_persists_and_restores(tmp_path, monkeypatch):
     monkeypatch.setattr(downloader.asyncio, "sleep", _fast_sleep)
     db = tmp_path / "t.db"
     items = [{"msg_id": i, "name": f"{i}.mp4", "size": SIZE} for i in (1, 2, 3)]
+    items[2].update(name="3.pdf", kind="document")  # the kind survives the restart
 
     async def first_run():
         monkeypatch.setattr(tg, "client", FakeClient(delay=0.003))
@@ -233,6 +234,7 @@ def test_queue_persists_and_restores(tmp_path, monkeypatch):
     store.close()
     assert [it["msg_id"] for it in saved] == [1, 2, 3]
     assert {it["status"] for it in saved} == {"queued"}  # "downloading" is saved as queued
+    assert [it["kind"] for it in saved] == ["video", "video", "document"]
     assert (tmp_path / "1.mp4.-100_1.part").exists()
 
     async def second_run():
@@ -257,5 +259,6 @@ def test_queue_persists_and_restores(tmp_path, monkeypatch):
     assert CHUNK * 2 in fake.offsets  # the 1st one resumed from its .part
     assert store.load_queue() == []
     assert store.downloaded_ids(-100) == {1, 2, 3}
-    for i in (1, 2, 3):
-        assert (tmp_path / f"{i}.mp4").read_bytes() == DATA
+    assert [store.get_download(-100, i)["kind"] for i in (1, 2, 3)] == ["video", "video", "document"]
+    for name in ("1.mp4", "2.mp4", "3.pdf"):
+        assert (tmp_path / name).read_bytes() == DATA

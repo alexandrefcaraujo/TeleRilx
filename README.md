@@ -24,6 +24,7 @@ in the background.
 - **Login with your account** (phone → code → 2FA) through the official MTProto API ([Telethon](https://github.com/LonamiWebs/Telethon)). The session stays on your machine.
 - **Browse groups and channels**, with search and filtering by your Telegram folders.
 - **Video list per chat**: original name, caption, duration, size, date, paginated, oldest first.
+- **Documents and support material**: a type selector shows *Vídeos*, *Documentos* (PDF, ZIP, RAR, PPTX, DOCX, XLSX…) or both. Each document is numbered after the video before it (`003 - Aula 3.mp4`, `003.1 - Slides.pdf`; `000.1` before the first video), so material lands next to its lesson and video numbers never change. Videos sent as generic files (`.mkv`/`.avi` without the video attribute) are listed as documents, marked *vídeo (arquivo)*. The extension comes from the original name or the mime type. Opening a chat reads only the visible page; the exact numbers are computed when you download.
 - **Naming rules** with a live preview: caption → original file name → `video_<id>`, `001 -` order prefix, duplicate handling.
 - **Filename cleanup**: strips emoji (including ZWJ sequences, flags and keycaps), symbols and uploader credits, maps styled Unicode letters (𝐀𝐮𝐥𝐚) to plain text, and enforces Windows-safe names. Accents are kept.
 - **Background download queue**: parallel workers, live progress over Server-Sent Events, retries with backoff, Telegram `FLOOD_WAIT` handling.
@@ -32,7 +33,7 @@ in the background.
 - **Download history**: finished videos are recorded by chat and message id in a local SQLite database, so the app knows what you already have even after you rename or move the file to another folder or drive. Videos downloaded before the history existed are recognized on disk (same name under any naming rule, with or without the `001 -` prefix, and the exact same size) and added to it.
 - **Downloaded videos at a glance**: a ✓ on each downloaded video, updated live when a queued download finishes; a "só não baixados" filter; "120 de 280 baixados" in the summary. "Baixar todos" skips downloaded videos without queueing them (unless you tick *baixar de novo*).
 - **Persistent queue**: pending jobs survive a server restart.
-- **Tested**: 82 pytest tests, including a fake Telegram client for the downloader. CI runs them on every push.
+- **Tested**: 133 pytest tests, including a fake Telegram client for the downloader. CI runs them on every push.
 
 ## Architecture
 

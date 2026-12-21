@@ -1,13 +1,14 @@
-"""Rules that build each video's final file name.
+"""Rules that build each file's final name (videos and documents).
 
 Strategies:
-  auto    -> caption; if empty, original file name; if none, video_<id>
-  caption -> caption only (falls back to video_<id>)
-  file    -> original file name only (falls back to video_<id>)
+  auto    -> caption; if empty, original file name; if none, video_<id> / documento_<id>
+  caption -> caption only (falls back to the id name)
+  file    -> original file name only (falls back to the id name)
 
-The order prefix ("001 - ") and duplicate names are handled elsewhere,
-because they depend on the whole list, not on a single video.
+The order prefix ("001 - ", "001.1 - ") and duplicate names are handled
+elsewhere, because they depend on the whole list, not on a single file.
 """
+import mimetypes
 import re
 import unicodedata
 
@@ -16,6 +17,25 @@ MIME_EXT = {
     "video/mp4": ".mp4", "video/x-matroska": ".mkv", "video/webm": ".webm",
     "video/quicktime": ".mov", "video/x-msvideo": ".avi", "video/mp2t": ".ts",
 }
+DOC_EXTS = {
+    ".pdf", ".zip", ".rar", ".7z", ".tar", ".gz", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".odt", ".ods", ".odp", ".txt", ".csv", ".rtf", ".epub", ".mobi", ".djvu", ".mp3", ".m4a", ".wav",
+    ".ogg", ".flac", ".jpg", ".jpeg", ".png", ".psd", ".ai", ".svg", ".json", ".xml", ".html", ".py",
+    ".ipynb", ".sql", ".apk", ".exe", ".iso",
+}
+KNOWN_EXTS = VIDEO_EXTS | DOC_EXTS
+# Mime types that the mimetypes module gets wrong or does not know
+MIME_EXT.update({
+    "application/pdf": ".pdf", "application/zip": ".zip", "application/x-zip-compressed": ".zip",
+    "application/vnd.rar": ".rar", "application/x-rar-compressed": ".rar", "application/x-rar": ".rar",
+    "application/x-7z-compressed": ".7z", "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-powerpoint": ".ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "application/epub+zip": ".epub", "text/plain": ".txt", "audio/mpeg": ".mp3",
+})
 STRATEGIES = ("auto", "caption", "file")
 MAX_STEM = 150  # characters without the extension (Windows allows ~255 per name)
 
@@ -29,12 +49,26 @@ _CREDIT = re.compile(r"(?:\b(?:by|por|via|cr[eé]ditos?:?)\s*)?@\w+", re.IGNOREC
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
 
-def split_ext(name: str) -> tuple[str, str]:
-    """Split off the extension only if it is a video one ("Lesson 1.5" keeps ".5")."""
-    m = re.search(r"(\.[A-Za-z0-9]{2,4})$", name)
-    if m and m.group(1).lower() in VIDEO_EXTS:
-        return name[: m.start()], m.group(1).lower()
+def split_ext(name: str, any_ext: bool = False) -> tuple[str, str]:
+    """Split off a known extension ("Lesson 1.5" keeps ".5").
+
+    any_ext=True accepts any short extension with a letter in it (".dwg", ".7z",
+    ".torrent"): used for original file names, where a final dot almost always
+    is one, and for final names, which always end in one.
+    """
+    m = re.search(r"(\.[A-Za-z0-9]{1,8})$", name)
+    if m:
+        ext = m.group(1).lower()
+        if ext in KNOWN_EXTS or (any_ext and re.search(r"[a-z]", ext)):
+            return name[: m.start()], ext
     return name, ""
+
+
+def mime_ext(mime: str | None) -> str | None:
+    """Extension for a mime type: application/pdf -> .pdf (None if unknown)."""
+    if not mime:
+        return None
+    return MIME_EXT.get(mime) or mimetypes.guess_extension(mime)
 
 
 def _keep_char(ch: str) -> bool:
@@ -98,10 +132,17 @@ def from_file_name(file_name: str | None) -> str:
 def base_name(video: dict, strategy: str = "auto") -> str:
     """Final name without the order prefix, extension included.
 
-    video: dict with caption, file_name, mime and msg_id (as in videos.video_dict).
+    video: dict with caption, file_name, mime, msg_id and kind (video | document),
+    as in videos.video_dict. A missing kind means video.
     """
     caption = from_caption(video.get("caption", ""))
     original = from_file_name(video.get("file_name"))
+    is_doc = video.get("kind") == "document"
+
+    def split(text: str) -> tuple[str, str]:
+        # Any extension only on a document's original name; videos keep the
+        # old rule, so names of files downloaded before stay the same
+        return split_ext(text, any_ext=is_doc and bool(original) and text == original)
 
     if strategy == "caption":
         candidates = [caption]
@@ -110,24 +151,48 @@ def base_name(video: dict, strategy: str = "auto") -> str:
     else:
         candidates = [caption, original]
 
-    raw = next((c for c in candidates if sanitize(split_ext(c)[0])), "")
-    stem, ext = split_ext(raw)
-    stem = sanitize(stem) or f"video_{video['msg_id']}"
+    raw = next((c for c in candidates if sanitize(split(c)[0])), "")
+    stem, ext = split(raw)
+    stem = sanitize(stem) or f"{'documento' if is_doc else 'video'}_{video['msg_id']}"
 
-    # Extension: from the chosen text > original name > mime type > .mp4
-    ext = ext or split_ext(original)[1] or MIME_EXT.get(video.get("mime") or "", ".mp4")
+    # Extension: chosen text > original name > mime type > .mp4 (video) / .bin (document)
+    mime = video.get("mime")
+    ext = ext or split(original)[1] or (mime_ext(mime) or ".bin" if is_doc else MIME_EXT.get(mime or "", ".mp4"))
     return stem + ext
 
 
-def with_prefix(name: str, index: int, total: int) -> str:
-    """'001 - Name.mp4'. Number width follows the total (280 -> 3 digits)."""
-    width = max(2, len(str(total)))
-    return f"{index:0{width}d} - {name}"
+def order_prefixes(items: list[tuple[int, str]]) -> dict[int, str]:
+    """Order prefix of every file, from (msg_id, kind) pairs in chronological order.
+
+    Videos are numbered 001, 002...; each document takes the number of the video
+    before it plus a counter: 003.1, 003.2 (000.1 before the first video). So
+    videos keep the same numbers whether documents are downloaded or not, and
+    the material sits right after its lesson. Width follows the number of videos
+    (280 -> 3 digits, minimum 2).
+    """
+    width = max(2, len(str(sum(kind == "video" for _, kind in items))))
+    prefixes, video, doc = {}, 0, 0
+    for msg_id, kind in items:
+        if kind == "video":
+            video, doc = video + 1, 0
+            prefixes[msg_id] = f"{video:0{width}d}"
+        else:
+            doc += 1
+            prefixes[msg_id] = f"{video:0{width}d}.{doc}"
+    return prefixes
+
+
+def with_prefix(name: str, prefix: str) -> str:
+    """'001 - Name.mp4' / '001.1 - Name.pdf'."""
+    return f"{prefix} - {name}"
 
 
 def dedupe(name: str, used: set[str]) -> str:
-    """If the name is already used in the batch: 'Name (2).mp4', 'Name (3).mp4'..."""
-    stem, ext = split_ext(name)
+    """If the name is already used in the batch: 'Name (2).mp4', 'Name (3).mp4'...
+
+    Final names always end in an extension, so any one counts ('x (2).torrent').
+    """
+    stem, ext = split_ext(name, any_ext=True)
     candidate, n = name, 2
     while candidate.lower() in used:
         candidate = f"{stem} ({n}){ext}"

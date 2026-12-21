@@ -31,7 +31,7 @@ def new_name(path: Path) -> str:
     part = m.group() if m else ""  # kept as is, so the download can still resume
     name = name.removesuffix(part)
     stem, ext = split_ext(name)
-    if not ext:  # not a video: leave it alone
+    if not ext:  # not a known video/document type: leave it alone
         return path.name
     return sanitize(stem) + ext + part
 

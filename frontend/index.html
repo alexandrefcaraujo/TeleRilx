@@ -61,6 +61,11 @@
       <div class="toolbar">
         <h2 id="vid-title">Vídeos</h2>
         <span id="vid-summary" class="muted"></span>
+        <select id="vid-kind" title="Que tipo de arquivo listar e baixar">
+          <option value="video">Vídeos</option>
+          <option value="document">Documentos</option>
+          <option value="all">Vídeos + documentos</option>
+        </select>
         <select id="vid-order">
           <option value="asc">Mais antigos primeiro</option>
           <option value="desc">Mais novos primeiro</option>
@@ -81,7 +86,7 @@
           <thead>
             <tr>
               <th><input type="checkbox" id="vid-all" title="Marcar todos"></th>
-              <th>#</th><th>Nome final</th><th>Nome original</th><th>Legenda</th>
+              <th>#</th><th>Tipo</th><th>Nome final</th><th>Nome original</th><th>Legenda</th>
               <th>Duração</th><th>Tamanho</th><th>Data</th>
             </tr>
           </thead>

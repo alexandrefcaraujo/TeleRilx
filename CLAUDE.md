@@ -65,23 +65,35 @@ backend/app/
                        (calls manager.restore() after a successful login)
     dialogs.py         GET /api/dialogs (groups/channels only, 5-min cache, ?q ?folder ?refresh),
                        GET /api/folders (Telegram folders with explicit chat lists)
-    videos.py          GET /api/dialogs/{id}/videos (InputMessagesFilterVideo, paginated,
-                       order=asc default, strategy=auto|caption|file, returns total + name +
-                       downloaded per video + downloaded_count; skips messages without a
-                       file; records videos found on disk, so this GET writes to the db)
-    downloads.py       POST /api/downloads (enqueue; computes prefix+dedupe over the FULL
-                       oldest-first list; unless redownload=true, skips videos that are
+    videos.py          GET /api/dialogs/{id}/videos (kind=video|document|all via media.py,
+                       paginated, order=asc default, strategy=auto|caption|file). Reads ONLY
+                       the page: total/video_total come from Telegram counts (media.counts),
+                       downloaded_count from store.downloaded_count(kind); no prefix (the
+                       frontend previews it). Returns name + kind + video_file + downloaded
+                       per item; records files found on disk, so this GET writes to the db
+    downloads.py       POST /api/downloads (enqueue, kind=video|document|all; walks the FULL
+                       oldest-first list — videos only for kind=video, both filters when
+                       documents need their 003.1 numbers — computes order_prefixes + dedupe;
+                       jobs carry kind; unless redownload=true, skips videos that are
                        downloaded per library.mark_downloaded or whose exact final name is
                        on disk with the same size, and records those as skipped),
                        GET /api/downloads, GET /events (SSE every 1 s),
                        POST /{id}/cancel, /cancel-all, /retry, /clear
   services/
-    naming.py          base_name(), sanitize(), clean_text(), with_prefix(), dedupe()
+    naming.py          base_name(), sanitize(), clean_text(), order_prefixes(), with_prefix(),
+                       dedupe(), split_ext(), mime_ext()
+    media.py           iter_media(): merges InputMessagesFilterVideo + InputMessagesFilterDocument
+                       by message id (wait_time=0). kind comes from the filter: video filter ->
+                       "video", document filter -> "document" (incl. .mkv sent as a file,
+                       is_video_file() flags it); stickers/voice/round/GIF dropped. page(),
+                       counts() (limit=0, one request per filter). Never read a whole chat
+                       in the list route: big chats have tens of thousands of documents.
     store.py           Store: SQLite (stdlib sqlite3, no ORM) at data/telerilx.db. Tables
                        downloads (history, PK dialog_id+msg_id), queue, folders. Schema
                        version in PRAGMA user_version; migrations in Store._migrate, one
                        transaction each. v1 imports the old queue.json/folders.json and
-                       renames them to *.migrated.
+                       renames them to *.migrated. v2 adds kind (video|document, default
+                       video) to downloads and queue.
     folders.py         folder_for(): one folder per chat, "Title (2)" when titles collide;
                        peek_folder(): same answer without reserving it (read-only uses)
     library.py         mark_downloaded(): history first, then the chat's folder on disk: a
@@ -90,9 +102,11 @@ backend/app/
     downloader.py      DownloadManager: asyncio.Queue + N workers, .part files, resume,
                        retries, FLOOD_WAIT, cancel, queue persistence and history via Store
 backend/tools/rename_existing.py
-backend/tests/         conftest.py (fake env), test_naming.py, test_downloader.py (fake client),
-                       test_store.py, test_folders.py (+ enqueue), test_videos.py, test_library.py,
-                       test_rename_existing.py; every database test uses a temp file
+backend/tests/         conftest.py (fake env), fakes.py (fake messages + client for the video and
+                       document filters), test_naming.py, test_downloader.py (fake client),
+                       test_store.py, test_folders.py (+ enqueue), test_videos.py, test_media.py,
+                       test_library.py, test_rename_existing.py; every database test uses a
+                       temp file
 frontend/              index.html, app.js, style.css — plain JS, no build step. UI text is
                        Portuguese on purpose (it is his personal tool).
 ```
@@ -100,15 +114,20 @@ frontend/              index.html, app.js, style.css — plain JS, no build step
 ### Naming rule (services/naming.py) — keep tests in sync
 
 1. `auto`: first caption line (hashtags removed) → original file name without the
-   uploader's path → `video_<msg_id>`. Also `caption` and `file` strategies.
+   uploader's path → `video_<msg_id>` (`documento_<msg_id>`). Also `caption` and `file`
+   strategies. Documents keep any original extension (split_ext any_ext), else one from
+   the mime type (mime_ext), else `.bin`. Video names must stay exactly as before.
 2. Cleanup: strip symbols *before* NFKC (else ™ → "TM"); NFKC maps styled letters
    (𝐀𝐮𝐥𝐚 → Aula); remove emoji incl. ZWJ, flags, keycaps, variation selectors; remove
    uploader credits (`By/por/via/créditos @x`, bare `@x`); keep accents; allowed punctuation
    ` -.,()[]'&+!`; `_` → space; collapse separators; strip Windows-invalid chars; max 150 chars;
    avoid reserved names (CON, NUL…). `sanitize()` must stay idempotent.
-3. Optional prefix `001 - ` by oldest-first position; width = digits of the total (min 2).
-4. Duplicates → `Name (2).mp4` (case-insensitive).
-5. The frontend mirrors prefix + dedupe only for the preview; the backend is the source of truth.
+3. Optional prefix (order_prefixes): videos `001 - ` by oldest-first position; width = digits
+   of the number of videos (min 2). Documents take the previous video's number: `003.1`,
+   `003.2`; `000.1` before the first video. Video numbers never depend on documents.
+4. Duplicates → `Name (2).mp4` (case-insensitive, any extension).
+5. The frontend previews prefix + dedupe from the loaded rows only (exact oldest-first; newest
+   first counts down from video_total; none in "Documentos"); the backend is the source of truth.
 
 ### Downloader invariants (services/downloader.py)
 
@@ -137,8 +156,12 @@ frontend/              index.html, app.js, style.css — plain JS, no build step
 
 ## Known limitations / next ideas
 
-- Videos sent as generic documents (`.mkv`/`.avi` without the video attribute) are not listed.
-- Name preview only considers rows already loaded in the table.
+- Videos sent as generic files (`.mkv`/`.avi` without the video attribute) are listed and
+  numbered as documents (`003.1`), not under "Vídeos".
+- Name preview only considers rows already loaded in the table: document prefixes are not
+  previewed in "Documentos" mode, nor newest-first when their lesson is not loaded.
+- Totals are Telegram's counts: they may include a few files the list drops (stickers or
+  GIFs sent as files).
 - The download history only knows videos finished after it was added; files
   downloaded before carry no message id; they are recognized only by the disk check
   (not deduped "(2)" names in the video list, nor files renamed/moved by hand).

@@ -16,11 +16,11 @@ def store(tmp_path):
 
 def job(msg_id, **kw):
     return {"dialog_id": -100, "dialog_title": "Canal", "msg_id": msg_id, "name": f"{msg_id}.mp4",
-            "path": f"/d/{msg_id}.mp4", "size": 10, "status": "queued", "error": None, **kw}
+            "path": f"/d/{msg_id}.mp4", "size": 10, "status": "queued", "error": None, "kind": "video", **kw}
 
 
 def test_schema_created_with_version(store):
-    assert store.version == 1
+    assert store.version == 2
     tables = {r[0] for r in store.con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"downloads", "queue", "folders"} <= tables
 
@@ -30,7 +30,7 @@ def test_reopen_keeps_data_and_version(tmp_path):
     s.record_download(-100, 1, "Canal", "a.mp4", "/d/a.mp4", 10, "done")
     s.close()
     s = Store(tmp_path / "t.db")
-    assert s.version == 1
+    assert s.version == 2
     assert s.downloaded_ids(-100) == {1}
 
 
@@ -98,13 +98,13 @@ def test_imports_legacy_json_once(tmp_path):
 def test_corrupted_legacy_json_is_ignored(tmp_path):
     (tmp_path / "queue.json").write_text("[{half", encoding="utf-8")
     s = Store(tmp_path / "telerilx.db")
-    assert s.version == 1
+    assert s.version == 2
     assert s.load_queue() == []
 
 
 def test_failed_migration_changes_nothing(tmp_path, monkeypatch):
     (tmp_path / "queue.json").write_text(json.dumps([job(1)]), encoding="utf-8")
-    monkeypatch.setattr("app.services.store._INSERT_QUEUE", "INSERT INTO no_such_table VALUES (?)")
+    monkeypatch.setattr("app.services.store._INSERT_QUEUE_V1", "INSERT INTO no_such_table VALUES (?)")
     with pytest.raises(sqlite3.OperationalError):
         Store(tmp_path / "telerilx.db")
     monkeypatch.undo()
@@ -115,6 +115,36 @@ def test_failed_migration_changes_nothing(tmp_path, monkeypatch):
     assert (tmp_path / "queue.json").exists()  # kept for the next try
     s = Store(tmp_path / "telerilx.db")  # the next start migrates normally
     assert [j["msg_id"] for j in s.load_queue()] == [1]
+
+
+def test_v1_database_gets_kind_video(tmp_path):
+    """A database from before documents: its rows become videos, which they are."""
+    db = tmp_path / "telerilx.db"
+    con = sqlite3.connect(db, isolation_level=None)
+    for sql in __import__("app.services.store", fromlist=["_SCHEMA_V1"])._SCHEMA_V1:
+        con.execute(sql)
+    con.execute("INSERT INTO downloads VALUES (-100, 1, 'Canal', 'a.mp4', '/d/a.mp4', 10, 'done', 'x')")
+    con.execute("INSERT INTO queue (dialog_id, dialog_title, msg_id, name, path, size, status) "
+                "VALUES (-100, 'Canal', 2, 'b.mp4', '/d/b.mp4', 10, 'queued')")
+    con.execute("PRAGMA user_version = 1")
+    con.close()
+    s = Store(db)
+    assert s.version == 2
+    assert s.get_download(-100, 1)["kind"] == "video"
+    assert [j["kind"] for j in s.load_queue()] == ["video"]
+    s.close()
+
+
+def test_downloaded_count_by_kind(store):
+    store.record_download(-100, 1, "Canal", "a.mp4", "/d/a.mp4", 10, "done")
+    store.record_download(-100, 2, "Canal", "b.pdf", "/d/b.pdf", 10, "done", "document")
+    store.record_download(-200, 3, "Outro", "c.pdf", "/d/c.pdf", 10, "done", "document")
+    assert [store.downloaded_count(-100, k) for k in ("video", "document", "all")] == [1, 1, 2]
+
+
+def test_invalid_kind_rejected(store):
+    with pytest.raises(sqlite3.IntegrityError):
+        store.record_download(-100, 7, "Canal", "a.mp4", "/d/a.mp4", 1, "done", "photo")
 
 
 def test_folder_claims(store):

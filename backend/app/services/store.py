@@ -1,9 +1,9 @@
 """SQLite storage at data/telerilx.db (standard library sqlite3, no ORM).
 
 Tables:
-  downloads  history of finished videos, one row per (dialog_id, msg_id). It lets
-             the app know a video was already downloaded even after the file was
-             renamed or moved to another folder/drive.
+  downloads  history of finished files, one row per (dialog_id, msg_id). It lets
+             the app know a file was already downloaded even after it was
+             renamed or moved to another folder/drive. kind = video | document.
   queue      pending jobs (queued or failed), restored when the server starts.
   folders    which chat owns each download folder (see services/folders.py).
 
@@ -50,13 +50,30 @@ _SCHEMA_V1 = (
     )""",
 )
 
-_QUEUE_COLS = ("dialog_id", "dialog_title", "msg_id", "name", "path", "size", "status", "error")
+# v2: the kind of file (video | document), so the list can count downloaded
+# videos and documents apart without reading the whole chat. Rows from v1 can
+# only be videos: documents did not exist yet.
+_SCHEMA_V2 = tuple(
+    f"ALTER TABLE {table} ADD COLUMN kind TEXT NOT NULL DEFAULT 'video' "
+    "CHECK (kind IN ('video', 'document'))"
+    for table in ("downloads", "queue")
+)
+
+_QUEUE_COLS = ("dialog_id", "dialog_title", "msg_id", "name", "path", "size", "status", "error", "kind")
+_DOWNLOAD_COLS = ("dialog_id", "msg_id", "dialog_title", "file_name", "path", "size", "status", "kind",
+                  "completed_at")
 
 
 # ON CONFLICT only skips a repeated path. (INSERT OR IGNORE would also silently
 # drop rows that break the CHECK on status.)
-_INSERT_QUEUE = (f"INSERT INTO queue ({', '.join(_QUEUE_COLS)}) VALUES ({', '.join('?' * len(_QUEUE_COLS))}) "
-                 "ON CONFLICT (path) DO NOTHING")
+def _insert_queue(cols: tuple[str, ...]) -> str:
+    return (f"INSERT INTO queue ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
+            "ON CONFLICT (path) DO NOTHING")
+
+
+_V1_QUEUE_COLS = _QUEUE_COLS[:-1]  # the queue before "kind" (v2)
+_INSERT_QUEUE = _insert_queue(_QUEUE_COLS)
+_INSERT_QUEUE_V1 = _insert_queue(_V1_QUEUE_COLS)  # used by the v1 import, before the column exists
 
 
 def _read_json(path: Path):
@@ -97,7 +114,7 @@ class Store:
         return self.con.execute("PRAGMA user_version").fetchone()[0]
 
     def _migrate(self) -> None:
-        migrations = [self._to_v1]  # index N migrates from version N to N+1
+        migrations = [self._to_v1, self._to_v2]  # index N migrates from version N to N+1
         while (version := self.version) < len(migrations):
             with self._tx() as con:
                 after = migrations[version](con)  # optional follow-up callable
@@ -115,13 +132,11 @@ class Store:
         queue = _read_json(legacy[0])
         if isinstance(queue, list):
             for it in queue:
-                row = {**{c: None for c in _QUEUE_COLS}, "status": "queued", **it}
+                row = {**{c: None for c in _V1_QUEUE_COLS}, "status": "queued", **it}
                 if row["status"] != "error":
                     row["status"] = "queued"
-                con.execute(
-                    _INSERT_QUEUE,
-                    [row[c] for c in _QUEUE_COLS],
-                )
+                # v1 columns only: "kind" arrives in v2 (and defaults to video)
+                con.execute(_INSERT_QUEUE_V1, [row[c] for c in _V1_QUEUE_COLS])
         folders = _read_json(legacy[1])
         if isinstance(folders, dict):
             con.executemany("INSERT OR IGNORE INTO folders VALUES (?, ?)", folders.items())
@@ -133,25 +148,29 @@ class Store:
                     os.replace(p, p.with_name(p.name + ".migrated"))
         return rename_legacy
 
+    def _to_v2(self, con: sqlite3.Connection):
+        for sql in _SCHEMA_V2:
+            con.execute(sql)
+
     # ---------- history ----------
     def record_download(self, dialog_id: int, msg_id: int, dialog_title: str, file_name: str,
-                        path: str, size: int | None, status: str) -> None:
-        """Add a finished video; if it was there already, keep the latest path and date."""
-        self.record_downloads([(dialog_id, msg_id, dialog_title, file_name, path, size, status)])
+                        path: str, size: int | None, status: str, kind: str = "video") -> None:
+        """Add a finished file; if it was there already, keep the latest path and date."""
+        self.record_downloads([(dialog_id, msg_id, dialog_title, file_name, path, size, status, kind)])
 
     def record_downloads(self, rows: list[tuple]) -> None:
-        """Same as record_download for many videos, in one transaction.
+        """Same as record_download for many files, in one transaction.
 
-        rows: (dialog_id, msg_id, dialog_title, file_name, path, size, status)
+        rows: (dialog_id, msg_id, dialog_title, file_name, path, size, status, kind)
         """
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._tx() as con:
             con.executemany(
-                """INSERT INTO downloads VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                f"""INSERT INTO downloads ({', '.join(_DOWNLOAD_COLS)}) VALUES ({', '.join('?' * len(_DOWNLOAD_COLS))})
                    ON CONFLICT (dialog_id, msg_id) DO UPDATE SET
                      dialog_title = excluded.dialog_title, file_name = excluded.file_name,
-                     path = excluded.path, size = excluded.size,
-                     status = excluded.status, completed_at = excluded.completed_at""",
+                     path = excluded.path, size = excluded.size, status = excluded.status,
+                     kind = excluded.kind, completed_at = excluded.completed_at""",
                 [(*row, now) for row in rows],
             )
 
@@ -165,6 +184,13 @@ class Store:
         """Message ids of this chat that are in the history."""
         rows = self.con.execute("SELECT msg_id FROM downloads WHERE dialog_id = ?", (dialog_id,))
         return {r[0] for r in rows}
+
+    def downloaded_count(self, dialog_id: int, kind: str = "all") -> int:
+        """How many files of this chat are in the history; kind = video | document | all."""
+        sql, args = "SELECT COUNT(*) FROM downloads WHERE dialog_id = ?", [dialog_id]
+        if kind != "all":
+            sql, args = sql + " AND kind = ?", args + [kind]
+        return self.con.execute(sql, args).fetchone()[0]
 
     # ---------- queue ----------
     def save_queue(self, jobs: list[dict]) -> None:
